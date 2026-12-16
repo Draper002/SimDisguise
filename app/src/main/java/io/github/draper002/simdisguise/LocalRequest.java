@@ -8,7 +8,7 @@ import java.util.Set;
 /** The only two operations available to this app. No free-form command or network target. */
 public final class LocalRequest {
     private static final Set<String> COUNTRIES = new HashSet<>(Arrays.asList(Locale.getISOCountries()));
-    private static final String APP = "io.github.draper002.simdisguise";
+    private static final String APP = BuildConfig.APPLICATION_ID;
     private LocalRequest() {}
 
     public static void validate(String action, int subId, String iso, String operator) {
@@ -21,14 +21,21 @@ public final class LocalRequest {
     }
 
     public static String command(String sourceDir, String action, int subId, String iso, String operator) {
+        return command(sourceDir, action, subId, iso, operator, 0);
+    }
+
+    public static String command(String sourceDir, String action, int subId, String iso, String operator,
+                                 int preset) {
         validate(action, subId, iso, operator);
+        CarrierChoice.resolve(action, iso, preset);
         if (sourceDir == null || !sourceDir.matches(
                 "/data/app/(?:[A-Za-z0-9_=~-]+/)?" + java.util.regex.Pattern.quote(APP) +
                 "-[A-Za-z0-9_=~-]+/base[.]apk")) {
             throw new IllegalArgumentException("Unsupported installation path");
         }
         return "CLASSPATH=" + sourceDir + " /system/bin/app_process /system/bin " +
-                APP + ".compat.LocalOperation " + action + " " + subId + " " + iso + " " + operator;
+                "io.github.draper002.simdisguise.compat.LocalOperation " + action + " " + subId + " " +
+                iso + " " + operator + (preset == 0 ? "" : " " + preset);
     }
 
     public static String readResult(String output) {
@@ -42,6 +49,7 @@ public final class LocalRequest {
         if ("OK".equals(status) || "PENDING".equals(status)) return status;
         if ("DENIED".equals(status)) throw new SecurityException("DEVICE_REJECTED");
         if ("CHANGED".equals(status)) throw new IllegalStateException("SIM_CHANGED");
+        if ("DISPLAY".equals(status)) throw new IllegalStateException("DISPLAY_UNAVAILABLE");
         if ("TIMEOUT".equals(status)) throw new IllegalStateException("RELOAD_TIMEOUT");
         throw new IllegalStateException("NO_RESULT");
     }

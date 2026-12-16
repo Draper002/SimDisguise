@@ -53,13 +53,13 @@ object LocalAdb {
     /** No caller-specified destination or raw command, even to internal callers. */
     @Synchronized
     internal fun exchange(context: Context, port: Int, action: String, subId: Int,
-                          iso: String, operatorCode: String): String {
+                          iso: String, operatorCode: String, preset: Int): String {
         require(action == "apply" || action == "restore")
         require(subId >= 0 && iso.matches(Regex("[a-z]{2}")))
         require(operatorCode.matches(Regex("[0-9]{5,6}")))
         validatePort(port)
         check(paired(context)) { "请先在本机完成无线调试配对" }
-        val request = LocalRequest.command(context.applicationInfo.sourceDir, action, subId, iso, operatorCode)
+        val request = LocalRequest.command(context.applicationInfo.sourceDir, action, subId, iso, operatorCode, preset)
         require(request.isNotBlank() && request.none { it.code < 32 })
         val key = AdbKey.load(create = false)
         return onDevice(port, 40_000, "连接") { socket ->

@@ -45,11 +45,12 @@ final class CarrierConfigBridge {
     }
 
     static String applyTransient(int subId, String countryIso,
-            String expectedOperatorNumeric) throws Exception {
+            String expectedOperatorNumeric, int preset) throws Exception {
         requireValidSubId(subId);
         Bundle arguments = new Bundle();
         arguments.putString(CarrierConfigInstrumentation.ARG_ACTION,
                 CarrierConfigInstrumentation.ACTION_APPLY_TRANSIENT);
+        arguments.putInt(CarrierConfigInstrumentation.ARG_PRESET, preset);
         arguments.putInt(CarrierConfigInstrumentation.ARG_SUB_ID, subId);
         arguments.putString(CarrierConfigInstrumentation.ARG_COUNTRY_ISO, countryIso);
         arguments.putString(CarrierConfigInstrumentation.ARG_OPERATOR_NUMERIC,

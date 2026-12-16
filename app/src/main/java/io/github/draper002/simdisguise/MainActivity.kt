@@ -60,7 +60,8 @@ class MainActivity : ComponentActivity(), Actions {
     override fun pair(port: Int, code: String) = model.pair(port, code)
     override fun forget() = model.forget()
     override fun refresh() = model.refresh()
-    override fun apply(sim: SimInfo, country: String, port: Int) = model.change(sim, country, port)
+    override fun apply(sim: SimInfo, country: String, port: Int, carrierLabel: String?) =
+        model.change(sim, country, port, carrierLabel)
     override fun restore(sim: SimInfo, port: Int) = model.change(sim, null, port)
     override fun about() {
         AlertDialog.Builder(this)

@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.draper002.simdisguise"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.2.0"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     externalNativeBuild {
@@ -30,10 +30,11 @@ android {
     }
     buildTypes {
         release {
+            // Keep the long-term signed build separate from early test installations.
+            applicationIdSuffix = ".mobile"
             isMinifyEnabled = false
             isDebuggable = false
         }
-        // The device setup must use the same package and entry points as release.
         debug { isDebuggable = false }
     }
     compileOptions {

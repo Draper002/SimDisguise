@@ -2,7 +2,8 @@ package io.github.draper002.simdisguise
 
 data class SimInfo(
     val id: Int, val slot: Int, val name: String, val country: String, val network: String,
-    val ready: Boolean, val defaultData: Boolean, val restoreCountry: String?
+    val ready: Boolean, val defaultData: Boolean, val restoreCountry: String?,
+    val spn: String, val configuredName: String?, val operatorNumeric: String
 )
 
 data class ScreenState(
@@ -17,7 +18,7 @@ interface Actions {
     fun pair(port: Int, code: String)
     fun forget()
     fun refresh()
-    fun apply(sim: SimInfo, country: String, port: Int)
+    fun apply(sim: SimInfo, country: String, port: Int, carrierLabel: String?)
     fun restore(sim: SimInfo, port: Int)
     fun about()
 }

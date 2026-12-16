@@ -4,6 +4,7 @@ package io.github.draper002.simdisguise.compat;
 /* Derived from Ritel-T/SamsungRegionOverride (MIT); adapted for Nrfr Android 17. */
 
 import android.Manifest;
+import io.github.draper002.simdisguise.CarrierChoice;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -38,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 public final class CarrierConfigInstrumentation extends Instrumentation {
     private static final String TAG = "CarrierConfigInstrumentation";
     static final String ARG_ACTION = "action";
+    static final String ARG_PRESET = "display_preset";
     static final String ARG_SUB_ID = "sub_id";
     static final String ARG_COUNTRY_ISO = "country_iso";
     static final String ARG_OPERATOR_NUMERIC = "expected_operator_numeric";
@@ -94,23 +96,27 @@ public final class CarrierConfigInstrumentation extends Instrumentation {
                     throw new IllegalStateException("SIM operator numeric changed before write");
                 }
 
-                if (ACTION_APPLY_TRANSIENT.equals(action)) {
-                    PersistableBundle values = buildOverrideBundle(arguments);
-                    boolean settled = writeAndAwaitReload(manager, subId, values);
-                    result.putString("message", "App country: wrote a transient CarrierConfig override"
-                            + "\nsubId=" + subId + ", ISO="
-                            + values.getString(KEY_COUNTRY_ISO)
-                            + (settled ? ""
-                            : "\nNote: no carrier config reload broadcast arrived within the timeout;"
-                            + " the value was still written."));
-                } else if (ACTION_CLEAR_TRANSIENT.equals(action)) {
-                    String restoredIso = restoreCountryIso(manager, subId, arguments);
-                    result.putString("message", "App country: restored the reported SIM country ISO"
-                            + " to " + restoredIso
-                            + "\nOther transient and persistent CarrierConfig values were left alone");
-                } else {
-                    throw new IllegalArgumentException("Unknown action: " + action);
+                boolean restore = ACTION_CLEAR_TRANSIENT.equals(action);
+                if (!restore && !ACTION_APPLY_TRANSIENT.equals(action)) {
+                    throw new IllegalArgumentException("Unknown action");
                 }
+                PersistableBundle values = buildOverrideBundle(arguments);
+                int preset = arguments.containsKey(ARG_PRESET)
+                        ? intArgument(arguments.get(ARG_PRESET), -1) : 0;
+                String name = CarrierChoice.resolve(restore ? "restore" : "apply",
+                        values.getString(KEY_COUNTRY_ISO), preset);
+                CarrierDisplay display = CarrierDisplay.prepare(getTargetContext(), manager, subId,
+                        expectedNumeric, restore, name);
+                if (display != null) display.addTo(values);
+                // Apply the selected settings together. Never clear unrelated carrier settings.
+                boolean settled = writeAndAwaitReload(manager, subId, values);
+                if (restore && !settled) {
+                    throw new IllegalStateException("Carrier reload was not confirmed");
+                }
+                if (display != null) {
+                    display.confirm(getTargetContext(), manager, subId, restore);
+                }
+                result.putString("message", settled ? "Applied" : "no carrier config reload");
             }
             resultCode = Activity.RESULT_OK;
         } catch (Throwable throwable) {
@@ -188,24 +194,6 @@ public final class CarrierConfigInstrumentation extends Instrumentation {
             }
         }
         return fallback;
-    }
-
-    private String restoreCountryIso(CarrierConfigManager manager, int subId,
-            Bundle arguments) throws Exception {
-        String iso = arguments.getString(ARG_COUNTRY_ISO, "")
-                .trim().toLowerCase(Locale.ROOT);
-        if (!iso.matches("[a-z]{2}")) {
-            throw new IllegalArgumentException("Original country ISO is unavailable");
-        }
-        PersistableBundle restore = new PersistableBundle();
-        restore.putString(KEY_COUNTRY_ISO, iso);
-        // Restore this fork's one key without passing null, because null would clear every transient
-        // CarrierConfig override on the subscription, including values owned by another tool.
-        if (!writeAndAwaitReload(manager, subId, restore)) {
-            throw new IllegalStateException(
-                    "Real country ISO reload was not confirmed");
-        }
-        return iso;
     }
 
     /**

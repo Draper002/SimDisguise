@@ -5,7 +5,7 @@ import static org.junit.Assert.*;
 
 public class LocalRequestTest {
     private static final String APK =
-            "/data/app/~~RKgC919Gki-Q==/io.github.draper002.simdisguise-1Bd4sls_Ug==/base.apk";
+            "/data/app/~~RKgC919Gki-Q==/" + BuildConfig.APPLICATION_ID + "-1Bd4sls_Ug==/base.apk";
 
     @Test public void bothChoicesMapToOurOwnEntryPoint() {
         for (String action : new String[]{"apply", "restore"}) {

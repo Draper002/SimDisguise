@@ -15,7 +15,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Serial, country-only operations with per-subscription snapshots and verified restoration. */
+/** Serial, per-SIM operations with per-subscription snapshots and verified restoration. */
 public final class CountryOverrideCoordinator {
     private static final String PREFS = "country_restore_v1";
     private static final long BIND_TIMEOUT_SECONDS = 10L;
@@ -103,7 +103,8 @@ public final class CountryOverrideCoordinator {
                 throw new IllegalStateException("No reliable country for this SIM; nothing was changed");
             }
             String result;
-            if (target.equalsIgnoreCase(phone.getSimCountryIso())) {
+            // A display name may need to be restored even if the country is unchanged.
+            if (original == null && target.equalsIgnoreCase(phone.getSimCountryIso())) {
                 result = "SIM country is already " + target;
             } else {
                 result = withService(context,

@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.draper002.simdisguise.adb.LocalAdb
+import io.github.draper002.simdisguise.compat.CarrierDisplay
 import io.github.draper002.simdisguise.compat.CountryOverrideCoordinator as Country
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -54,7 +55,9 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
                 iso, telephony.networkCountryIso.orEmpty().uppercase(Locale.ROOT),
                 telephony.simState == TelephonyManager.SIM_STATE_READY &&
                     operator.matches(Regex("[0-9]{5,6}")) && iso.isNotEmpty(), id == dataId,
-                restore?.takeIf { it != iso || Country.hasSnapshot(app, id) }
+                restore?.takeIf { it != iso || Country.hasSnapshot(app, id) },
+                runCatching { telephony.simOperatorName.orEmpty() }.getOrDefault(""),
+                runCatching { CarrierDisplay.configuredName(app, id) }.getOrNull(), operator
             )
         }.sortedBy { it.slot }
     }
@@ -105,29 +108,41 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
         "已删除本机密钥。可在无线调试的已配对设备中移除对应记录"
     }
 
-    fun change(sim: SimInfo, target: String?, port: Int) = perform {
+    fun change(sim: SimInfo, target: String?, port: Int, carrierLabel: String? = null) = perform {
         check(granted()) { "请先允许读取电话状态" }
         check(sim.ready && listCards().firstOrNull { it.id == sim.id } == sim) {
             "SIM 信息发生变化，请刷新后重新确认"
         }
         val goal = target ?: checkNotNull(sim.restoreCountry) { "没有可靠的还原记录" }
         check(goal in Locale.getISOCountries()) { "请选择有效的两位国家码" }
+        check(target != null || carrierLabel == null)
+        val preset = CarrierChoice.index(goal, carrierLabel)
+        val expectedName = CarrierChoice.resolve(if (target == null) "restore" else "apply", goal, preset)
         val transport = Country.Transport { action, id, iso, operator ->
-            check(id == sim.id && iso.equals(goal, ignoreCase = true)) { "SIM 信息发生变化，请重新确认" }
-            LocalRequest.readResult(LocalAdb.exchange(app, port, action, id, iso, operator))
+            check(id == sim.id && operator == sim.operatorNumeric && iso.equals(goal, ignoreCase = true)) { "SIM 信息发生变化，请重新确认" }
+            LocalRequest.readResult(LocalAdb.exchange(app, port, action, id, iso, operator, preset))
         }
         val result = if (target == null) Country.restore(app, sim.id, transport)
                      else Country.apply(app, sim.id, target, transport)
         val observed = listCards().firstOrNull { it.id == sim.id }
         check(observed?.country == goal) { "系统尚未确认国家码，请先刷新再决定是否重试" }
-        val verb = if (target == null) "已还原为" else "已读回"
-        "SIM " + sim.slot + " " + verb + " " + goal + if (result == "PENDING")
-            "，但未收到系统重载确认，请稍后刷新" else "。可关闭无线调试"
+        val detail = when {
+            expectedName != null && observed?.configuredName != expectedName ->
+                "，名称配置尚未确认，请刷新后检查"
+            expectedName != null && observed?.spn != expectedName ->
+                "，已配置 $expectedName，系统读回的名称暂未同步"
+            expectedName != null -> "，已读回 $expectedName"
+            else -> ""
+        }
+        val verb = if (target == null) "已还原" else "已读回"
+        "SIM ${sim.slot} $verb $goal$detail" + if (result == "PENDING")
+            "，未收到重载确认，请稍后刷新" else "。可关闭无线调试"
     }
 
     private fun explain(error: Exception): String {
         val reason = error.message.orEmpty()
         return when {
+            reason == "DISPLAY_UNAVAILABLE" -> "无法确认运营商名称配置。请刷新核对两项设置，必要时还原。也可以选择保持当前名称。"
             reason == "DEVICE_REJECTED" -> "系统拒绝本次操作，当前固件可能不支持"
             reason == "SIM_CHANGED" || reason.contains("SIM identity") -> "运营商信息变化，已停止操作以保护还原记录"
             reason == "RELOAD_TIMEOUT" || reason.contains("did not become") ->

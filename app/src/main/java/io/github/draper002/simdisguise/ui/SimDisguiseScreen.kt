@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.draper002.simdisguise.Actions
+import io.github.draper002.simdisguise.CarrierCatalog
 import io.github.draper002.simdisguise.R
 import io.github.draper002.simdisguise.ScreenState
 import io.github.draper002.simdisguise.SimInfo
@@ -64,7 +65,13 @@ private fun region(iso: String): String = if (iso in isoCodes) {
 private fun portNumber(input: String) = input.toIntOrNull()?.takeIf { it in 1024..65535 }
 
 private sealed interface Confirmation {
-    data class Change(val sim: SimInfo, val port: Int, val country: String, val restore: Boolean) : Confirmation
+    data class Change(
+        val sim: SimInfo,
+        val port: Int,
+        val country: String,
+        val restore: Boolean,
+        val carrierLabel: String? = null
+    ) : Confirmation
     data object Forget : Confirmation
 }
 
@@ -126,15 +133,17 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                     } else {
                         SimPanel(state, sim, actions) { selectedId = it.id }
                         if (sim != null) {
-                            if (!state.paired) {
-                                PairPanel(state.busy, actions)
-                            } else {
+                            if (state.paired) {
                                 ConnectionPanel(connectionPort, state.busy, actions) { connectionPort = it }
-                                CountryPanel(sim, port, state.busy) {
+                            }
+                            // A draft belongs to the selected subscription and slot only.
+                            key(sim.id, sim.slot) {
+                                CountryPanel(sim, state.paired, port, state.busy) {
                                     focus.clearFocus()
                                     prompt = it
                                 }
                             }
+                            if (!state.paired) PairPanel(state.busy, actions)
                         }
                     }
                     if (state.busy || state.error) {
@@ -164,20 +173,31 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
         val pending = prompt
         if (pending != null && state.paired && !state.busy) {
             val change = pending as? Confirmation.Change
-            val stale = change != null && (!state.phonePermission || sim != change.sim || port != change.port)
+            val displayName = change?.let { draft ->
+                draft.carrierLabel?.let { CarrierCatalog.displayNameFor(draft.country, it) }
+            }
+            val stale = change != null && (!state.phonePermission || sim != change.sim ||
+                port != change.port || (change.carrierLabel != null && displayName == null))
             val title = when {
                 stale -> "SIM 或连接信息已变化"
                 change == null -> "删除配对密钥？"
-                change.restore -> "还原 SIM ${change.sim.slot} 的国家码？"
-                else -> "修改 SIM ${change.sim.slot} 的国家码？"
+                change.restore -> "还原 SIM ${change.sim.slot} 的设置？"
+                else -> "保存 SIM ${change.sim.slot} 的设置？"
             }
             val description = when {
                 stale -> "请刷新卡片状态，重新核对后操作。"
-                change == null -> "删除后需要重新配对。已设置的国家码和还原记录会保留。要撤销系统端授权，请在无线调试的已配对设备中取消对应配对。"
+                change == null -> "删除后需要重新配对。已保存的设置和还原记录会保留。要撤销系统端授权，请在无线调试的已配对设备中取消对应配对。"
                 else -> {
                     val from = change.sim.country.ifBlank { "未知" }
                     val to = "${region(change.country)}（${change.country}）"
-                    "${change.sim.name}　$from → $to\n\n这次操作会连接本机端口 ${change.port}，仅调整系统报告的 SIM 国家码。实际运营商和网络地区不变。部分应用的地区判断可能变化。"
+                    val countryLine = if (from == change.country) "$to，保持不变" else "$from → $to"
+                    val nameLine = when {
+                        change.restore -> "如有本应用的名称修改记录，将一并还原"
+                        displayName != null -> displayName
+                        else -> "保持当前名称"
+                    }
+                    "${change.sim.name}\n国家码　$countryLine\n运营商显示名称　$nameLine\n\n" +
+                        "将连接本机端口 ${change.port}。实际入网运营商不变，部分系统界面可能仍显示原名称。"
                 }
             }
             AlertDialog(
@@ -192,7 +212,7 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                             stale -> actions.refresh()
                             change == null -> actions.forget()
                             change.restore -> actions.restore(change.sim, change.port)
-                            else -> actions.apply(change.sim, change.country, change.port)
+                            else -> actions.apply(change.sim, change.country, change.port, change.carrierLabel)
                         }
                     }) {
                         Text(when {
@@ -270,6 +290,10 @@ private fun SimPanel(state: ScreenState, sim: SimInfo?, actions: Actions, select
             }
             Text(sim.name.ifBlank { "未知运营商" }, fontWeight = FontWeight.Medium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Hint("系统读回的名称　" + sim.spn.ifBlank { "暂未读到" })
+            sim.configuredName?.takeIf { it.isNotBlank() && it != sim.spn }?.let {
+                Hint("配置的显示名称　$it")
+            }
             Row(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer,
                     RoundedCornerShape(14.dp)).padding(14.dp),
@@ -371,11 +395,20 @@ private fun ConnectionPanel(port: String, busy: Boolean, actions: Actions, updat
 }
 
 @Composable
-private fun CountryPanel(sim: SimInfo, port: Int?, busy: Boolean, confirm: (Confirmation.Change) -> Unit) {
-    var country by rememberSaveable(sim.id) { mutableStateOf("US") }
+private fun CountryPanel(
+    sim: SimInfo, paired: Boolean, port: Int?, busy: Boolean, confirm: (Confirmation.Change) -> Unit
+) {
+    var country by rememberSaveable(sim.id, sim.slot) { mutableStateOf("US") }
     val focus = LocalFocusManager.current
     val valid = country in isoCodes
-    val ready = !busy && sim.ready && port != null
+    val ready = paired && !busy && sim.ready && port != null
+    val labels = remember(country) { CarrierCatalog.namesFor(country) }
+    var selected by rememberSaveable(sim.id, sim.slot, country, sim.configuredName) {
+        mutableStateOf<String?>(null)
+    }
+    val carrier = selected?.takeIf { it in labels }
+    val display = carrier?.let { CarrierCatalog.displayNameFor(country, it) }
+    val changed = sim.country != country || (display != null && display != sim.configuredName)
     Panel {
         Title("目标国家或地区")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -403,18 +436,81 @@ private fun CountryPanel(sim: SimInfo, port: Int?, busy: Boolean, confirm: (Conf
             keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })
         )
         if (!valid) Hint("请输入有效的两位国家或地区代码，例如 US。")
+        if (valid) {
+            key(country) {
+                CarrierPicker(labels, carrier, !busy) { selected = it }
+            }
+            when {
+                labels.isEmpty() -> Hint("该地区暂无运营商预设，仍可单独修改国家码。")
+                display != null -> Hint("将使用显示名称「$display」，不会切换实际网络。")
+                else -> Hint("可只改国家码，保留当前运营商显示名称。")
+            }
+        }
         val restore = sim.restoreCountry
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(enabled = ready && restore != null, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
-                onClick = { if (restore != null && port != null) confirm(Confirmation.Change(sim, port, restore, true)) }) {
+                onClick = {
+                    if (ready && restore != null) {
+                        confirm(Confirmation.Change(sim, port, restore, true))
+                    }
+                }) {
                 Text("还原设置")
             }
-            Button(enabled = ready && valid && sim.country != country, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
-                onClick = { if (valid && port != null) confirm(Confirmation.Change(sim, port, country, false)) }) {
+            Button(enabled = ready && valid && changed, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                onClick = {
+                    if (ready && valid && changed) {
+                        confirm(Confirmation.Change(sim, port, country, false, carrier))
+                    }
+                }) {
                 Text("保存生效")
             }
         }
-        if (valid && sim.country == country) Hint("所选 SIM 已是 $country，无需重复写入。")
-        if (restore == null) Hint("暂时没有可靠的还原记录。")
+        when {
+            !paired -> Hint("请在下方完成首次配对，再填写连接端口。")
+            port == null -> Hint("请在上方填写本机连接端口。")
+            valid && !changed -> Hint("所选设置没有变化，无需重复保存。")
+            restore == null -> Hint("暂时没有可靠的还原记录。")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CarrierPicker(
+    labels: List<String>, selected: String?, enabled: Boolean, select: (String?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val canOpen = enabled && labels.isNotEmpty()
+    val focus = LocalFocusManager.current
+    val keep = "保持当前名称"
+    ExposedDropdownMenuBox(
+        expanded = canOpen && expanded,
+        onExpandedChange = {
+            focus.clearFocus()
+            expanded = canOpen && it
+        }
+    ) {
+        OutlinedTextField(
+            value = selected ?: keep, onValueChange = {}, readOnly = true,
+            enabled = canOpen, singleLine = true,
+            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, canOpen),
+            label = { Text("选择运营商（可选）") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = canOpen && expanded) },
+            shape = RoundedCornerShape(13.dp)
+        )
+        ExposedDropdownMenu(expanded = canOpen && expanded, onDismissRequest = { expanded = false }) {
+            (listOf<String?>(null) + labels).forEach { label ->
+                DropdownMenuItem(
+                    text = { Text(label ?: keep) },
+                    trailingIcon = {
+                        if (label == selected) Text("✓", color = MaterialTheme.colorScheme.primary)
+                    },
+                    onClick = {
+                        expanded = false
+                        select(label)
+                    }
+                )
+            }
+        }
     }
 }
