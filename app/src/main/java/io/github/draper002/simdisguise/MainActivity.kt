@@ -63,12 +63,10 @@ class MainActivity : ComponentActivity(), Actions {
     override fun apply(sim: SimInfo, country: String, port: Int) = model.change(sim, country, port)
     override fun restore(sim: SimInfo, port: Int) = model.change(sim, null, port)
     override fun about() {
-        val files = listOf("NOTICE", "LICENSE", "SamsungRegionOverride-MIT.txt", "BoringSSL-LICENSE.txt")
-        val text = files.joinToString("\n\n") { name ->
-            assets.open(name).bufferedReader().use { it.readText() }
-        }
-        AlertDialog.Builder(this).setTitle("SimDisguise " + BuildConfig.VERSION_NAME)
-            .setMessage("仅连接本机无线调试。配对仅保留本机密钥，配对码不写入磁盘。还原信息按 SIM 订阅保存在应用内。离开前请关闭不用的调试开关。\n\n" + text)
-            .setPositiveButton("关闭", null).show()
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME)
+            .setMessage(R.string.about_description)
+            .setPositiveButton("关闭", null)
+            .show()
     }
 }

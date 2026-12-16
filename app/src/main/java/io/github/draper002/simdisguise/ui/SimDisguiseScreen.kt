@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.draper002.simdisguise.Actions
+import io.github.draper002.simdisguise.R
 import io.github.draper002.simdisguise.ScreenState
 import io.github.draper002.simdisguise.SimInfo
 import java.util.Locale
@@ -113,8 +115,9 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                     if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (!state.phonePermission) {
                         Panel {
-                            Title("允许读取 SIM 状态")
-                            Hint("用来区分双卡，查看运营商和国家码。授权后才能选择需要修改的卡。")
+                            Title(stringResource(R.string.intro_title))
+                            Hint(stringResource(R.string.intro_purpose))
+                            Hint(stringResource(R.string.phone_reason))
                             Button(onClick = actions::requestPhone, enabled = !state.busy,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                                 Text("允许电话权限")
@@ -141,7 +144,11 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                             color = if (state.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                         )
                     }
-                    Hint("仅通过本机无线调试操作。用完建议关闭无线调试，不影响已写入的国家码。重启或 SIM 刷新后可能需要重新设置。")
+                    if (state.phonePermission) {
+                        Hint("修改和还原需要本机无线调试，用完建议关闭。重启或 SIM 刷新后，临时设置可能失效。")
+                    } else {
+                        Hint("仅查看无需配对。修改和还原需要本机无线调试。")
+                    }
                     if (state.paired) {
                         TextButton(onClick = { prompt = Confirmation.Forget }, enabled = !state.busy,
                             modifier = Modifier.align(Alignment.CenterHorizontally)) {
@@ -220,7 +227,7 @@ private fun Header(actions: Actions) {
             drawLine(colors.onPrimary, Offset(19*u, 24*u), Offset(23*u, 24*u), 2*u, StrokeCap.Round)
         }
         Spacer(Modifier.width(12.dp))
-        Text("SimDisguise", Modifier.weight(1f), color = colors.onSurface, fontSize = 23.sp,
+        Text(stringResource(R.string.app_name), Modifier.weight(1f), color = colors.onSurface, fontSize = 23.sp,
             fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         TextButton(onClick = actions::about) { Text("关于") }
     }

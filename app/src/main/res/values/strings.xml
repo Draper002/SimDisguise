@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">SimDisguise</string>
+    <string name="intro_title">查看和切换 SIM 国家码</string>
+    <string name="intro_purpose">不用换卡，就能测试应用在不同 SIM 国家码下显示的地区。双卡可分别设置，测试后可以还原。</string>
+    <string name="phone_reason">允许电话权限后，就能查看每张卡的运营商、SIM 国家码和当前网络地区。</string>
+    <string name="about_description">查看每张卡的 SIM 国家码和当前网络地区，核对两者是否一致。\n\n你可以临时切换一张卡的国家码，观察应用的地区显示是否变化，再还原设置。\n\n这项操作不会改变实际运营商、IP 地址或 GPS 位置。</string>
+</resources>
