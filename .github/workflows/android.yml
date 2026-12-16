@@ -46,3 +46,54 @@ jobs:
             SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+      # Manual check, also enabled once by a [smoke] commit on the primary branch.
+      - name: Check startup on Android 17
+        id: android_startup
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[smoke]'))
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -eu
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/24.0/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'cmdline-tools;24.0'
+          image='system-images;android-37.0;default;x86_64'
+          sdkmanager 'emulator' "$image"
+          echo no | avdmanager create avd --name simdisguise_check --package "$image" --force
+          # Allow only this disposable hosted runner to use its virtual device.
+          if [ ! -w /dev/kvm ]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          export ANDROID_SERIAL=emulator-5560
+          adb start-server
+          emulator -avd simdisguise_check -port 5560 -no-window -no-audio -no-snapshot -no-boot-anim \
+            -no-metrics -camera-front none -camera-back none -gpu swiftshader -accel on \
+            -network-user-mode-options restrict=on -wifi-user-mode-options restrict=on \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          for i in {1..100}; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; fi
+            if [ "$(timeout 6 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 37
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install -t SimDisguise-preview.apk
+          adb shell am start -W -n io.github.draper002.simdisguise/.MainActivity | tee "$RUNNER_TEMP/startup.txt"
+          grep -q 'Status: ok' "$RUNNER_TEMP/startup.txt"
+          sleep 6
+          adb shell pidof io.github.draper002.simdisguise:ui
+          adb shell dumpsys activity activities > "$RUNNER_TEMP/activity.txt"
+          grep -Ei '(ResumedActivity|topResumedActivity|mFocusedApp).*io\.github\.draper002\.simdisguise/\.MainActivity' "$RUNNER_TEMP/activity.txt"
+          adb exec-out screencap -p > SimDisguise-Android17.png
+      - name: Save the first app screen
+        if: steps.android_startup.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SimDisguise-Android17
+          path: SimDisguise-Android17.png
+          retention-days: 7
