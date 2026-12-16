@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PairingReplyTest {
+    @Test fun sixDigitsEnableInAppSubmissionBeforeDiscovery() {
+        for (valid in listOf("001234", "000000", "987654")) {
+            assertTrue(PairingReply.canSubmit(valid, busy = false))
+            assertFalse(PairingReply.canSubmit(valid, busy = true))
+        }
+        for (invalid in listOf("", "00123", "1234567", " 012345", "１２３４５６", "01a456")) {
+            assertFalse(PairingReply.canSubmit(invalid, busy = false))
+        }
+    }
+
     @Test fun acceptsOnlyTheSixDigitsAndPreservesZeros() {
         assertEquals("000123", PairingReply.code(" 000123 "))
         assertEquals("001230", PairingReply.code("001230"))

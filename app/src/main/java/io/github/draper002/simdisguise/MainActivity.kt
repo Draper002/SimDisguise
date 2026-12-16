@@ -20,9 +20,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.withResumed
 import io.github.draper002.simdisguise.adb.LocalAdb
-import io.github.draper002.simdisguise.adb.LocalPorts
 import io.github.draper002.simdisguise.adb.PairingService
 import io.github.draper002.simdisguise.adb.PairingService.Phase
 import io.github.draper002.simdisguise.ui.SimDisguiseScreen
@@ -35,9 +35,7 @@ class MainActivity : ComponentActivity(), Actions {
 
     private var blocked by mutableStateOf(false)
     private var activityResumed by mutableStateOf(false)
-    private var pairingPort by mutableStateOf<Int?>(null)
-    private var watchInApp by mutableStateOf(false)
-    private var discoveryGeneration by mutableStateOf(0)
+    private var watchInApp = false
     private var pendingSettings = false
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) beginPairing() else blocked = true
@@ -52,8 +50,7 @@ class MainActivity : ComponentActivity(), Actions {
             val state = model.state.copy(
                 pairingActive = phase != Phase.IDLE, pairingBusy = phase == Phase.PAIRING,
                 notificationBlocked = blocked,
-                connection = connection,
-                pairingReady = !model.state.paired && pairingPort != null
+                connection = connection
             )
             LaunchedEffect(phase) {
                 if (phase == Phase.LISTENING && pendingSettings) {
@@ -67,23 +64,10 @@ class MainActivity : ComponentActivity(), Actions {
                     if (LocalAdb.paired(applicationContext) != model.state.paired) model.refresh()
                 }
             }
-            if (activityResumed && state.phonePermission && phase == Phase.IDLE) {
-                if (state.paired) {
-                    DisposableEffect(model) {
-                        model.connection.start()
-                        onDispose { model.connection.stop() }
-                    }
-                } else if (watchInApp) {
-                    DisposableEffect(discoveryGeneration) {
-                        val ports = LocalPorts(applicationContext, pairing = true) { port ->
-                            if (activityResumed && !model.state.paired) pairingPort = port
-                        }
-                        ports.start()
-                        onDispose {
-                            ports.stop()
-                            pairingPort = null
-                        }
-                    }
+            if (activityResumed && state.phonePermission && state.paired && phase == Phase.IDLE) {
+                DisposableEffect(model) {
+                    model.connection.start()
+                    onDispose { model.connection.stop() }
                 }
             }
             // Protect the code while pairing. Other screens remain available for support.
@@ -97,6 +81,17 @@ class MainActivity : ComponentActivity(), Actions {
         }
     }
 
+    // The system dialog can take focus while this activity is still visible in split screen.
+    override fun onStart() {
+        super.onStart()
+        if (watchInApp) model.pairingSearch.start()
+    }
+
+    override fun onStop() {
+        model.pairingSearch.stop()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
@@ -108,7 +103,6 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun onPause() {
         activityResumed = false
-        pairingPort = null
         model.connection.stop()
         super.onPause()
     }
@@ -171,19 +165,20 @@ class MainActivity : ComponentActivity(), Actions {
     }
     override fun watchPairing(enabled: Boolean) {
         watchInApp = enabled
-        if (!enabled) pairingPort = null
+        if (enabled && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            model.pairingSearch.start()
+        } else {
+            model.pairingSearch.stop()
+        }
     }
 
-    override fun retryDiscovery() {
-        pairingPort = null
-        if (model.state.paired) model.connection.retry() else discoveryGeneration++
-    }
+    override fun retryDiscovery() = model.connection.retry()
 
     override fun pair(code: String) {
         if (!watchInApp || model.state.paired || PairingService.phase != Phase.IDLE) return
-        val port = pairingPort ?: return model.refresh("正在查找本机，请保持系统配对弹窗打开。", true)
-        model.pair(port, code)
+        model.pair(code)
     }
+
     override fun forget() = model.forget()
     override fun refresh() = model.refresh()
     override fun save(sim: SimInfo, choice: SavedChoice, applyNow: Boolean) =

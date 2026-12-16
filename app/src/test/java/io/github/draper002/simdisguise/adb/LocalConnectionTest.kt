@@ -20,6 +20,22 @@ class LocalConnectionTest {
         }
     }
 
+    @Test fun pairingCanResolveAfterSubmitAndCannotReviveAfterStop() = runBlocking {
+        val fake = Fake(this)
+        val link = fake.connection
+        link.start()
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { link.awaitCurrent() }
+        assertFalse(waiting.isCompleted)
+        val resolved = fake.callbacks.last()
+        resolved(44001)
+        assertEquals(44001, waiting.await())
+        assertTrue(link.stillCurrent(44001))
+        link.stop()
+        resolved(44001)
+        assertFalse(link.stillCurrent(44001))
+        assertEquals(fake.callbacks.size, fake.stops)
+    }
+
     @Test fun delayedWifiResolutionOnlyUsesTheNewSession() = runBlocking {
         val fake = Fake(this, 44001)
         val link = fake.connection

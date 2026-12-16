@@ -1,4 +1,4 @@
-"""Exercise notification pairing and offline choices on the disposable emulator."""
+"""Exercise in-app and notification pairing and offline choices on the disposable emulator."""
 import os
 import re
 import subprocess
@@ -39,6 +39,12 @@ def snapshot():
         return None
 
 
+def center(element):
+    x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", element.get("bounds", "")))
+    if x1 < x2 and y1 < y2:
+        return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+
 def find(package, text=None, *, editor=False, resource=None, root=None, contains=False):
     if root is None:
         root = snapshot()
@@ -59,9 +65,67 @@ def find(package, text=None, *, editor=False, resource=None, root=None, contains
                 continue
         elif text not in (node["text"], node["content-desc"]):
             continue
-        x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", node["bounds"]))
-        if x1 < x2 and y1 < y2:
-            return ((x1 + x2) // 2, (y1 + y2) // 2)
+        point = center(element)
+        if point:
+            return point
+
+
+def button(page, package, label, *, enabled):
+    # Compose can expose an enabled Text child inside a disabled button.
+    parents = {child: parent for parent in page.iter() for child in parent}
+    for node in page.iter("node"):
+        if node.get("package") != package or label not in (node.get("text"), node.get("content-desc")):
+            continue
+        control = node
+        clickable = False
+        while control is not None and control.get("package") == package:
+            if control.get("enabled") == "false":
+                return None if enabled else center(node)
+            clickable |= control.get("clickable") == "true"
+            control = parents.get(control)
+        if enabled and clickable:
+            return center(node)
+
+
+def check_in_app(package, field):
+    def offline():
+        # Fail closed. Never enable wireless debugging or submit to a real pairing session.
+        if (shell("settings", "get", "global", "adb_wifi_enabled") not in ("0", "null") or
+                shell("getprop", "service.adb.tls.port") not in ("", "-1", "0")):
+            raise SystemExit("Expected wireless debugging off on the disposable AVD")
+
+    def control(label, enabled):
+        page = snapshot()
+        if page is not None:
+            return button(page, package, label, enabled=enabled)
+
+    offline()
+    shell("input", "tap", *center(field))
+    wait_for(lambda: find(package, editor=True), "code input did not receive focus")
+    shell("input", "text", "00123")
+    # Only dismiss a visible keyboard. Sending Back unconditionally can exit the app.
+    if re.search(r"\b(?:mInputShown|mIsInputViewShown|isInputViewShown)=true\b",
+                 shell("dumpsys", "input_method")):
+        shell("input", "keyevent", "KEYCODE_BACK")
+    wait_for(lambda: control("配对此手机", False), "submit should be disabled with five digits")
+    shell("input", "text", "4")
+    submit = wait_for(lambda: control("配对此手机", True), "six digits did not enable offline submission")
+    offline()
+    shell("input", "tap", *submit)
+    wait_for(lambda: control("正在查找…", False), "missing in-app search progress", seconds=12)
+
+    def ready_for_retry():
+        page = snapshot()
+        if page is None or not find(package, "未找到本机配对请求", contains=True, root=page):
+            return None
+        if button(page, package, "配对此手机", enabled=False) and any(
+                n.get("package") == package and n.get("password") == "true" and n.get("enabled") == "true"
+                for n in page.iter("node")):
+            return button(page, package, "改用通知栏", enabled=True)
+
+    switch = wait_for(ready_for_retry, "offline search did not report timeout and allow retry")
+    print("Verified in-app code length, submission without prior discovery, timeout and retry")
+    return switch
 
 
 def check_local_choice(package, open_app):
@@ -84,7 +148,10 @@ def check_local_choice(package, open_app):
 
     wait_for(lambda: find(package, "在通知栏配对"), "pairing panel did not return to idle")
     page, unavailable = bottom()
-    print("Verified GitHub project footer")
+    if not find(package, "重启手机或系统重新加载 SIM 卡", contains=True, root=page) or not find(
+            package, "重开 APP 或点「刷新」不会还原设置", contains=True, root=page):
+        raise SystemExit("App check failed: phone vs app restart guidance missing")
+    print("Verified GitHub project footer and phone vs app restart guidance")
     if unavailable:
         print("Offline choice check skipped: " + unavailable)
         return
@@ -149,13 +216,15 @@ def main(package):
         open_app()
         alternative = wait_for(lambda: find(package, "在应用内配对"), "in-app option not visible")
         shell("input", "tap", *alternative)
-        switch = wait_for(lambda: find(package, "改用通知栏"), "in-app form not visible")
+        wait_for(lambda: find(package, "改用通知栏"), "in-app form not visible")
         form = ET.fromstring(shell("cat", XML))
         inputs = [n for n in form.iter("node") if n.get("package") == package
                   and n.get("class", "").endswith("EditText")]
-        if sum(n.get("password") == "true" for n in inputs) != 1 or "端口" in ET.tostring(form, encoding="unicode"):
+        masked = [n for n in inputs if n.get("password") == "true"]
+        if len(masked) != 1 or "端口" in ET.tostring(form, encoding="unicode"):
             raise SystemExit("Expected only a single masked code input")
         print("Verified single code field in pairing form")
+        switch = check_in_app(package, masked[0])
         shell("input", "tap", *switch)
         start = wait_for(lambda: find(package, "在通知栏配对"), "start button not visible")
         shell("input", "tap", *start)

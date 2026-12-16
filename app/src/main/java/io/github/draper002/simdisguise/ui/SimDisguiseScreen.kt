@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.draper002.simdisguise.Actions
+import io.github.draper002.simdisguise.adb.PairingReply
 import io.github.draper002.simdisguise.CarrierCatalog
 import io.github.draper002.simdisguise.R
 import io.github.draper002.simdisguise.ConnectionStatus
@@ -89,7 +90,7 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
         var prompt by remember { mutableStateOf<Confirmation?>(null) }
         val snack = remember { SnackbarHostState() }
         LaunchedEffect(state.busy, state.message, state.error) {
-            if (!state.busy && state.message.isNotBlank()) {
+            if (!state.inAppPairing && !state.busy && state.message.isNotBlank()) {
                 snack.showSnackbar(state.message, withDismissAction = true,
                     duration = if (state.error) SnackbarDuration.Long else SnackbarDuration.Short)
             }
@@ -146,7 +147,7 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                             }
                         }
                     }
-                    if (state.busy || state.error) {
+                    if (!state.inAppPairing && (state.busy || state.error)) {
                         val message = state.message.ifBlank { if (state.busy) "正在处理，请稍候…" else "" }
                         if (message.isNotEmpty()) Text(
                             message, style = MaterialTheme.typography.bodyMedium,
@@ -154,7 +155,7 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                         )
                     }
                     if (state.phonePermission) {
-                        Hint("修改和还原需要本机无线调试，用完建议关闭。重启或 SIM 刷新后，临时设置可能失效。")
+                        Hint("修改和还原需要本机无线调试，用完建议关闭。\n重启手机或系统重新加载 SIM 卡后，临时设置可能失效。重开 APP 或点「刷新」不会还原设置。")
                     } else {
                         Hint("仅查看无需配对。修改和还原需要本机无线调试。")
                     }
@@ -393,19 +394,15 @@ private fun InAppPairing(state: ScreenState, actions: Actions) {
     // The one-time code never enters saved instance state.
     var code by remember { mutableStateOf("") }
     val focus = LocalFocusManager.current
-    val canPair = !state.busy && state.pairingReady && code.length == 6
+    val canPair = PairingReply.canSubmit(code, state.busy)
     fun submit() {
-        if (!canPair || code.length != 6) return
+        if (!canPair) return
         val currentCode = code
         code = ""
         focus.clearFocus()
         actions.pair(currentCode)
     }
-    Hint("将设置与本应用分屏，在「无线调试」点「使用配对码配对设备」。保持弹窗打开，只填写 6 位配对码。")
-    if (!state.pairingReady) {
-        Hint("尚未找到本机配对请求。弹窗打开后可点「重新查找」。")
-        DiscoveryActions(state.busy, actions)
-    }
+    Hint("分屏打开「无线调试」，点「使用配对码配对设备」。保持系统弹窗打开，输入 6 位数字后点「配对此手机」。")
     OutlinedTextField(
         value = code, enabled = !state.busy, singleLine = true,
         onValueChange = { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) code = it },
@@ -415,7 +412,12 @@ private fun InAppPairing(state: ScreenState, actions: Actions) {
         keyboardActions = KeyboardActions(onDone = { submit() })
     )
     Button(onClick = { submit() }, enabled = canPair,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("配对此手机") }
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(if (state.inAppPairing && state.busy) state.message else "配对此手机")
+    }
+    if (state.inAppPairing && state.error && code.isEmpty()) {
+        Text(state.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+    }
 }
 
 @Composable

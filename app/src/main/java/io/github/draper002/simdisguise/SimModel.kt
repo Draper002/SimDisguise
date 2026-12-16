@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.draper002.simdisguise.adb.LocalAdb
 import io.github.draper002.simdisguise.adb.LocalConnection
 import io.github.draper002.simdisguise.adb.LocalPorts
+import io.github.draper002.simdisguise.adb.PairingReply
 import io.github.draper002.simdisguise.compat.CarrierDisplay
 import io.github.draper002.simdisguise.compat.CountryOverrideCoordinator as Country
 import java.util.Locale
@@ -30,14 +31,20 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
         private set
     private var generation = 0
     private val selections = ChoiceStore(app)
-    internal val connection = LocalConnection(viewModelScope) { wifiOnly, onChange ->
-        val listener = LocalPorts(app, pairing = false, wifiOnly = wifiOnly, onPort = onChange)
+    internal val connection = discovery(pairing = false)
+    internal val pairingSearch = discovery(pairing = true)
+
+    private fun discovery(pairing: Boolean) = LocalConnection(
+        viewModelScope, settleMs = if (pairing) 8_000L else 6_000L
+    ) { wifiOnly, onChange ->
+        val listener = LocalPorts(app, pairing = pairing, wifiOnly = wifiOnly, onPort = onChange)
         listener.start()
         listener::stop
     }
 
     override fun onCleared() {
         connection.stop()
+        pairingSearch.stop()
         super.onCleared()
     }
 
@@ -90,10 +97,11 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun perform(operation: suspend () -> String) {
+    private fun perform(inAppPairing: Boolean = false, operation: suspend () -> String) {
         if (state.busy) return
         ++generation
-        state = state.copy(busy = true, message = "", error = false)
+        state = state.copy(busy = true, error = false, inAppPairing = inAppPairing,
+            message = if (inAppPairing) "正在查找…" else "")
         viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) { operation() } to false
@@ -108,12 +116,22 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
             val cards = withContext(Dispatchers.IO) { runCatching { listCards() } }
             val ok = granted()
             state = ScreenState(ok, LocalAdb.paired(app), if (ok) cards.getOrDefault(emptyList()) else emptyList(),
-                false, result.first + if (cards.isFailure) "。请重新读取 SIM 信息" else "", result.second || cards.isFailure)
+                false, result.first + if (cards.isFailure) "。请重新读取 SIM 信息" else "", result.second || cards.isFailure,
+                inAppPairing = inAppPairing && result.second)
         }
     }
 
-    fun pair(port: Int, code: String) = perform {
-        LocalAdb.pair(app, port, code)
+    fun pair(code: String) = perform(inAppPairing = true) {
+        val digits = requireNotNull(PairingReply.code(code)) { "请输入六位数字配对码" }
+        val port = withContext(Dispatchers.Main.immediate) {
+            val current = pairingSearch.awaitCurrent()
+            check(current != null && pairingSearch.stillCurrent(current)) {
+                "未找到本机配对请求。请保持系统配对弹窗打开，重新输入六位码，或改用通知栏。"
+            }
+            state = state.copy(message = "正在配对…")
+            current
+        }
+        LocalAdb.pair(app, port, digits)
         "配对成功，正在自动查找本机无线调试。"
     }
 

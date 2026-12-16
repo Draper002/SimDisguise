@@ -15,7 +15,7 @@ data class ScreenState(
     val message: String = "", val error: Boolean = false,
     val pairingActive: Boolean = false, val pairingBusy: Boolean = false,
     val notificationBlocked: Boolean = false, val connection: ConnectionStatus = ConnectionStatus.IDLE,
-    val pairingReady: Boolean = false
+    val inAppPairing: Boolean = false
 )
 
 interface Actions {
