@@ -1,0 +1,46 @@
+name: Android preview
+on:
+  push:
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - '.github/workflows/android.yml'
+      - 'gradlew'
+      - 'gradle.properties'
+      - 'licenses/**'
+      - 'NOTICE'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK components
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+      - name: Build and test
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+      - name: Check preview package
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk SimDisguise-preview.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs SimDisguise-preview.apk
+          sha256sum SimDisguise-preview.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimDisguise-preview
+          path: |
+            SimDisguise-preview.apk
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

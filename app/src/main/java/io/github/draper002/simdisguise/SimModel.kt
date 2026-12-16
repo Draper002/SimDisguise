@@ -1,0 +1,142 @@
+package io.github.draper002.simdisguise
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Application
+import android.content.pm.PackageManager
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.draper002.simdisguise.adb.LocalAdb
+import io.github.draper002.simdisguise.compat.CountryOverrideCoordinator as Country
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Only user actions open a connection. Returning to the app is a local read. */
+class SimModel(private val app: Application) : AndroidViewModel(app) {
+    var state by mutableStateOf(ScreenState())
+        private set
+    var denied = false
+        private set
+    private var generation = 0
+
+    private fun granted() = app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun permissionResult(granted: Boolean) {
+        denied = !granted
+        refresh(if (granted) "" else "需要电话状态权限才能读取 SIM 信息", !granted)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun listCards(): List<SimInfo> {
+        if (!granted()) return emptyList()
+        val manager = app.getSystemService(SubscriptionManager::class.java) ?: return emptyList()
+        val phone = app.getSystemService(TelephonyManager::class.java) ?: return emptyList()
+        val dataId = SubscriptionManager.getDefaultDataSubscriptionId()
+        return manager.activeSubscriptionInfoList.orEmpty().mapNotNull { subscription ->
+            val id = subscription.subscriptionId
+            val slot = subscription.simSlotIndex
+            if (!SubscriptionManager.isValidSubscriptionId(id) || slot < 0) return@mapNotNull null
+            val telephony = phone.createForSubscriptionId(id)
+            val iso = telephony.simCountryIso.orEmpty().uppercase(Locale.ROOT)
+            val operator = telephony.simOperator.orEmpty()
+            val restore = Country.restoreTarget(app, id, operator)?.uppercase(Locale.ROOT)
+            SimInfo(
+                id, slot + 1, subscription.carrierName?.toString().orEmpty().ifBlank { "SIM " + (slot + 1) },
+                iso, telephony.networkCountryIso.orEmpty().uppercase(Locale.ROOT),
+                telephony.simState == TelephonyManager.SIM_STATE_READY &&
+                    operator.matches(Regex("[0-9]{5,6}")) && iso.isNotEmpty(), id == dataId,
+                restore?.takeIf { it != iso || Country.hasSnapshot(app, id) }
+            )
+        }.sortedBy { it.slot }
+    }
+
+    fun refresh(message: String = "", error: Boolean = false) {
+        if (state.busy) return
+        val request = ++generation
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { listCards() } }
+            if (generation == request && !state.busy) {
+                val ok = granted()
+                state = ScreenState(ok, LocalAdb.paired(app), if (ok) result.getOrDefault(emptyList()) else emptyList(),
+                    false, if (result.isFailure && message.isBlank()) "无法读取 SIM 信息，请稍后再试" else message,
+                    error || result.isFailure)
+            }
+        }
+    }
+
+    private fun perform(operation: () -> String) {
+        if (state.busy) return
+        ++generation
+        state = state.copy(busy = true, message = "", error = false)
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { operation() } to false
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: LinkageError) {
+                "本机无法加载配对组件，请核对系统和安装包版本" to true
+            } catch (failure: Exception) {
+                explain(failure) to true
+            }
+            // A missing reply need not imply a failed write. Always read Android again.
+            val cards = withContext(Dispatchers.IO) { runCatching { listCards() } }
+            val ok = granted()
+            state = ScreenState(ok, LocalAdb.paired(app), if (ok) cards.getOrDefault(emptyList()) else emptyList(),
+                false, result.first + if (cards.isFailure) "。请重新读取 SIM 信息" else "", result.second || cards.isFailure)
+        }
+    }
+
+    fun pair(port: Int, code: String) = perform {
+        LocalAdb.pair(app, port, code)
+        "配对成功。请返回无线调试主页查看连接端口"
+    }
+
+    fun forget() = perform {
+        LocalAdb.forget(app)
+        "已删除本机密钥。可在无线调试的已配对设备中移除对应记录"
+    }
+
+    fun change(sim: SimInfo, target: String?, port: Int) = perform {
+        check(granted()) { "请先允许读取电话状态" }
+        check(sim.ready && listCards().firstOrNull { it.id == sim.id } == sim) {
+            "SIM 信息发生变化，请刷新后重新确认"
+        }
+        val goal = target ?: checkNotNull(sim.restoreCountry) { "没有可靠的还原记录" }
+        check(goal in Locale.getISOCountries()) { "请选择有效的两位国家码" }
+        val transport = Country.Transport { action, id, iso, operator ->
+            check(id == sim.id && iso.equals(goal, ignoreCase = true)) { "SIM 信息发生变化，请重新确认" }
+            LocalRequest.readResult(LocalAdb.exchange(app, port, action, id, iso, operator))
+        }
+        val result = if (target == null) Country.restore(app, sim.id, transport)
+                     else Country.apply(app, sim.id, target, transport)
+        val observed = listCards().firstOrNull { it.id == sim.id }
+        check(observed?.country == goal) { "系统尚未确认国家码，请先刷新再决定是否重试" }
+        val verb = if (target == null) "已还原为" else "已读回"
+        "SIM " + sim.slot + " " + verb + " " + goal + if (result == "PENDING")
+            "，但未收到系统重载确认，请稍后刷新" else "。可关闭无线调试"
+    }
+
+    private fun explain(error: Exception): String {
+        val reason = error.message.orEmpty()
+        return when {
+            reason == "DEVICE_REJECTED" -> "系统拒绝本次操作，当前固件可能不支持"
+            reason == "SIM_CHANGED" || reason.contains("SIM identity") -> "运营商信息变化，已停止操作以保护还原记录"
+            reason == "RELOAD_TIMEOUT" || reason.contains("did not become") ->
+                "系统未确认完成。请先刷新 SIM 国家码，再决定是否重试"
+            reason.contains("snapshot", true) -> "还原记录不可用，请核对当前 SIM 信息"
+            reason == "NO_RESULT" || reason == "MULTIPLE_RESULTS" -> "未获得有效回执，请刷新状态并检查系统兼容性"
+            reason.any { it in '一'..'龥' } && reason.length <= 100 -> reason
+            error is SecurityException -> "系统未授权，请检查电话权限和无线调试"
+            else -> "操作未完成，请核对当前端口、配对与 SIM 状态"
+        }
+    }
+}

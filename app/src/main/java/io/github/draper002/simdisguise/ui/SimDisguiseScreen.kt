@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: Apache-2.0
+package io.github.draper002.simdisguise.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.draper002.simdisguise.Actions
+import io.github.draper002.simdisguise.ScreenState
+import io.github.draper002.simdisguise.SimInfo
+import java.util.Locale
+
+private val day = lightColorScheme(
+    primary = Color(0xFF006A60), onPrimary = Color.White,
+    primaryContainer = Color(0xFFD1F4E9), onPrimaryContainer = Color(0xFF064F47),
+    background = Color(0xFFF1F5F6), surface = Color.White,
+    onSurface = Color(0xFF122A36), onSurfaceVariant = Color(0xFF526673),
+    outline = Color(0xFF73868C), outlineVariant = Color(0xFFD4DFE2)
+)
+private val night = darkColorScheme(
+    primary = Color(0xFF75DECA), onPrimary = Color(0xFF053C36),
+    primaryContainer = Color(0xFF184840), onPrimaryContainer = Color(0xFFA8F1DC),
+    background = Color(0xFF10191F), surface = Color(0xFF1B2931),
+    onSurface = Color(0xFFE6F0F4), onSurfaceVariant = Color(0xFFB0C3CE),
+    outline = Color(0xFF8297A2), outlineVariant = Color(0xFF354954)
+)
+
+private val isoCodes = Locale.getISOCountries().toSet()
+private val presets = listOf("US", "JP", "HK", "SG", "GB", "CN")
+
+private fun region(iso: String): String = if (iso in isoCodes) {
+    Locale.Builder().setRegion(iso).build().getDisplayCountry(Locale.SIMPLIFIED_CHINESE)
+} else "未知"
+
+private fun portNumber(input: String) = input.toIntOrNull()?.takeIf { it in 1024..65535 }
+
+private sealed interface Confirmation {
+    data class Change(val sim: SimInfo, val port: Int, val country: String, val restore: Boolean) : Confirmation
+    data object Forget : Confirmation
+}
+
+@Composable
+fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
+    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) night else day) {
+        val focus = LocalFocusManager.current
+        var selectedId by rememberSaveable { mutableStateOf<Int?>(null) }
+        val sim = state.sims.firstOrNull { it.id == selectedId }
+            ?: state.sims.firstOrNull { it.ready && it.defaultData }
+            ?: state.sims.firstOrNull { it.ready }
+            ?: state.sims.firstOrNull()
+        var connectionPort by rememberSaveable(state.paired) { mutableStateOf("") }
+        var prompt by remember { mutableStateOf<Confirmation?>(null) }
+        val port = portNumber(connectionPort)
+        val snack = remember { SnackbarHostState() }
+        LaunchedEffect(state.busy, state.message, state.error) {
+            if (!state.busy && state.message.isNotBlank()) {
+                snack.showSnackbar(state.message, withDismissAction = true,
+                    duration = if (state.error) SnackbarDuration.Long else SnackbarDuration.Short)
+            }
+        }
+
+        Scaffold(
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(snack) { data ->
+                    val colors = MaterialTheme.colorScheme
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = if (state.error) colors.errorContainer else colors.inverseSurface,
+                        contentColor = if (state.error) colors.onErrorContainer else colors.inverseOnSurface,
+                        dismissActionContentColor = if (state.error) colors.onErrorContainer else colors.inverseOnSurface
+                    )
+                }
+            }
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Column(
+                    Modifier.widthIn(max = 570.dp).fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Header(actions)
+                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (!state.phonePermission) {
+                        Panel {
+                            Title("允许读取 SIM 状态")
+                            Hint("用来区分双卡，查看运营商和国家码。授权后才能选择需要修改的卡。")
+                            Button(onClick = actions::requestPhone, enabled = !state.busy,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text("允许电话权限")
+                            }
+                        }
+                    } else {
+                        SimPanel(state, sim, actions) { selectedId = it.id }
+                        if (sim != null) {
+                            if (!state.paired) {
+                                PairPanel(state.busy, actions)
+                            } else {
+                                ConnectionPanel(connectionPort, state.busy, actions) { connectionPort = it }
+                                CountryPanel(sim, port, state.busy) {
+                                    focus.clearFocus()
+                                    prompt = it
+                                }
+                            }
+                        }
+                    }
+                    if (state.busy || state.error) {
+                        val message = state.message.ifBlank { if (state.busy) "正在处理，请稍候…" else "" }
+                        if (message.isNotEmpty()) Text(
+                            message, style = MaterialTheme.typography.bodyMedium,
+                            color = if (state.error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Hint("仅通过本机无线调试操作。用完建议关闭无线调试，不影响已写入的国家码。重启或 SIM 刷新后可能需要重新设置。")
+                    if (state.paired) {
+                        TextButton(onClick = { prompt = Confirmation.Forget }, enabled = !state.busy,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                            Text("删除本机配对密钥")
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+        }
+
+        // Never carry a confirmation or its consent across activity re-creation.
+        val pending = prompt
+        if (pending != null && state.paired && !state.busy) {
+            val change = pending as? Confirmation.Change
+            val stale = change != null && (!state.phonePermission || sim != change.sim || port != change.port)
+            val title = when {
+                stale -> "SIM 或连接信息已变化"
+                change == null -> "删除配对密钥？"
+                change.restore -> "还原 SIM ${change.sim.slot} 的国家码？"
+                else -> "修改 SIM ${change.sim.slot} 的国家码？"
+            }
+            val description = when {
+                stale -> "请刷新卡片状态，重新核对后操作。"
+                change == null -> "删除后需要重新配对。已设置的国家码和还原记录会保留。要撤销系统端授权，请在无线调试的已配对设备中取消对应配对。"
+                else -> {
+                    val from = change.sim.country.ifBlank { "未知" }
+                    val to = "${region(change.country)}（${change.country}）"
+                    "${change.sim.name}　$from → $to\n\n这次操作会连接本机端口 ${change.port}，仅调整系统报告的 SIM 国家码。实际运营商和网络地区不变。部分应用的地区判断可能变化。"
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { prompt = null },
+                title = { Text(title) }, text = { Text(description) },
+                dismissButton = { TextButton(onClick = { prompt = null }) { Text("取消") } },
+                confirmButton = {
+                    Button(onClick = {
+                        if (prompt == null) return@Button
+                        prompt = null
+                        when {
+                            stale -> actions.refresh()
+                            change == null -> actions.forget()
+                            change.restore -> actions.restore(change.sim, change.port)
+                            else -> actions.apply(change.sim, change.country, change.port)
+                        }
+                    }) {
+                        Text(when {
+                            stale -> "刷新"
+                            change == null -> "确认删除"
+                            change.restore -> "确认还原"
+                            else -> "确认修改"
+                        })
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun Header(actions: Actions) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val colors = MaterialTheme.colorScheme
+        Canvas(Modifier.size(42.dp).background(colors.primary, RoundedCornerShape(13.dp))) {
+            val u = size.width / 42f
+            val card = Path().apply {
+                moveTo(11*u, 8*u)
+                lineTo(24*u, 8*u)
+                lineTo(31*u, 15*u)
+                lineTo(31*u, 34*u)
+                lineTo(11*u, 34*u)
+                close()
+            }
+            drawPath(card, colors.onPrimary)
+            drawRoundRect(colors.primary, Offset(15*u, 18*u), Size(12*u, 12*u), CornerRadius(3*u))
+            drawLine(colors.onPrimary, Offset(19*u, 24*u), Offset(23*u, 24*u), 2*u, StrokeCap.Round)
+        }
+        Spacer(Modifier.width(12.dp))
+        Text("SimDisguise", Modifier.weight(1f), color = colors.onSurface, fontSize = 23.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TextButton(onClick = actions::about) { Text("关于") }
+    }
+}
+
+@Composable
+private fun Panel(content: @Composable ColumnScope.() -> Unit) {
+    Surface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@Composable
+private fun Title(label: String, modifier: Modifier = Modifier) {
+    Text(label, modifier, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface)
+}
+
+@Composable
+private fun Hint(label: String) {
+    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun SimPanel(state: ScreenState, sim: SimInfo?, actions: Actions, select: (SimInfo) -> Unit) {
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Title("选择 SIM 卡", Modifier.weight(1f))
+            TextButton(onClick = actions::refresh, enabled = !state.busy) { Text("刷新") }
+        }
+        if (sim == null) {
+            Hint("还没有读到可用的 SIM 卡。请确认 SIM 已启用，再点刷新。")
+        } else {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.sims.forEach { item ->
+                    FilterChip(selected = item.id == sim.id, enabled = !state.busy,
+                        onClick = { select(item) },
+                        label = { Text("SIM ${item.slot}" + if (item.defaultData) " · 上网卡" else "") })
+                }
+            }
+            Text(sim.name.ifBlank { "未知运营商" }, fontWeight = FontWeight.Medium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer,
+                    RoundedCornerShape(14.dp)).padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                RegionStat("SIM 国家码", sim.country, Modifier.weight(1f))
+                RegionStat("当前网络地区", sim.network, Modifier.weight(1f))
+            }
+            if (!sim.ready) Hint("该卡尚未就绪。请在 SIM 启用后刷新状态。")
+        }
+    }
+}
+
+@Composable
+private fun RegionStat(label: String, iso: String, modifier: Modifier) {
+    val ink = MaterialTheme.colorScheme.onPrimaryContainer
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = ink, style = MaterialTheme.typography.labelMedium)
+        Text(iso.ifBlank { "—" }, color = ink, fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.headlineSmall)
+        Text(region(iso), color = ink, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun PairPanel(busy: Boolean, actions: Actions) {
+    var port by rememberSaveable { mutableStateOf("") }
+    // The one-time pairing secret must never enter saved instance state.
+    var code by remember { mutableStateOf("") }
+    val validPort = portNumber(port)
+    val focus = LocalFocusManager.current
+    Panel {
+        Title("首次配对")
+        Hint("连接可信 Wi-Fi，将本应用与设置分屏。进入开发者选项，打开无线调试，点「使用配对码配对设备」。保持配对窗口打开。")
+        OutlinedButton(enabled = !busy, onClick = actions::openSettings,
+            modifier = Modifier.fillMaxWidth()) { Text("打开开发者选项") }
+        Hint("填写弹窗中 IP 地址冒号后的配对端口和 6 位配对码。配对会授予本应用调试权限，请只使用自己手机上的配对码。")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            NumericInput("配对端口", port, !busy, Modifier.weight(1f), next = true) { port = it }
+            NumericInput("配对码", code, !busy, Modifier.weight(1f), secret = true) { code = it }
+        }
+        if (port.isNotEmpty() && validPort == null) Hint("端口范围为 1024 至 65535。")
+        Button(onClick = {
+            if (validPort != null && code.length == 6) {
+                val currentCode = code
+                code = ""
+                port = ""
+                focus.clearFocus()
+                actions.pair(validPort, currentCode)
+            }
+        }, enabled = !busy && validPort != null && code.length == 6,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Text("配对此手机")
+        }
+    }
+}
+
+@Composable
+private fun NumericInput(
+    label: String, value: String, enabled: Boolean, modifier: Modifier,
+    secret: Boolean = false, next: Boolean = false, update: (String) -> Unit
+) {
+    val focus = LocalFocusManager.current
+    val limit = if (secret) 6 else 5
+    OutlinedTextField(
+        value = value, enabled = enabled, singleLine = true,
+        onValueChange = { if (it.length <= limit && it.all { c -> c in '0'..'9' }) update(it) },
+        shape = RoundedCornerShape(13.dp), label = { Text(label) }, modifier = modifier,
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (secret) KeyboardType.NumberPassword else KeyboardType.Number,
+            imeAction = if (next) ImeAction.Next else ImeAction.Done
+        ),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })
+    )
+}
+
+@Composable
+private fun ConnectionPanel(port: String, busy: Boolean, actions: Actions, update: (String) -> Unit) {
+    var showGuide by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Title("本机连接", Modifier.weight(1f))
+            TextButton(onClick = { showGuide = !showGuide }) { Text(if (showGuide) "收起说明" else "查看说明") }
+        }
+        Hint("已保存配对密钥。仅在你确认修改或还原时连接本机。")
+        if (showGuide) {
+            Hint("返回无线调试首页，读取「IP 地址和端口」中冒号后的数字。此端口与首次配对端口不同，重新开启无线调试后可能变化。")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NumericInput("连接端口", port, !busy, Modifier.weight(1f), update = update)
+            OutlinedButton(enabled = !busy, onClick = actions::openSettings) { Text("开发者选项") }
+        }
+        if (portNumber(port) == null) Hint(
+            if (port.isBlank()) "填无线调试首页的端口，与弹窗配对端口不同。"
+            else "请核对连接端口，范围为 1024 至 65535。"
+        )
+    }
+}
+
+@Composable
+private fun CountryPanel(sim: SimInfo, port: Int?, busy: Boolean, confirm: (Confirmation.Change) -> Unit) {
+    var country by rememberSaveable(sim.id) { mutableStateOf("US") }
+    val focus = LocalFocusManager.current
+    val valid = country in isoCodes
+    val ready = !busy && sim.ready && port != null
+    Panel {
+        Title("目标国家或地区")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            presets.forEach { iso ->
+                FilterChip(selected = country == iso, onClick = {
+                    focus.clearFocus()
+                    country = iso
+                }, label = { Text(if (iso == "HK") "香港" else region(iso)) }, enabled = !busy)
+            }
+        }
+        OutlinedTextField(
+            value = country, onValueChange = { input ->
+                if (input.length <= 2 && input.all { it in 'a'..'z' || it in 'A'..'Z' })
+                    country = input.uppercase(Locale.ROOT)
+            },
+            singleLine = true, enabled = !busy, shape = RoundedCornerShape(13.dp),
+            label = { Text("两位地区代码") }, modifier = Modifier.fillMaxWidth(),
+            isError = !valid && country.length == 2,
+            trailingIcon = {
+                if (valid) Text(region(country), Modifier.widthIn(max = 150.dp).padding(end = 14.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.primary)
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii,
+                capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })
+        )
+        if (!valid) Hint("请输入有效的两位国家或地区代码，例如 US。")
+        val restore = sim.restoreCountry
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(enabled = ready && restore != null, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                onClick = { if (restore != null && port != null) confirm(Confirmation.Change(sim, port, restore, true)) }) {
+                Text("还原设置")
+            }
+            Button(enabled = ready && valid && sim.country != country, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                onClick = { if (valid && port != null) confirm(Confirmation.Change(sim, port, country, false)) }) {
+                Text("保存生效")
+            }
+        }
+        if (valid && sim.country == country) Hint("所选 SIM 已是 $country，无需重复写入。")
+        if (restore == null) Hint("暂时没有可靠的还原记录。")
+    }
+}

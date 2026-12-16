@@ -1,0 +1,23 @@
+package io.github.draper002.simdisguise
+
+data class SimInfo(
+    val id: Int, val slot: Int, val name: String, val country: String, val network: String,
+    val ready: Boolean, val defaultData: Boolean, val restoreCountry: String?
+)
+
+data class ScreenState(
+    val phonePermission: Boolean = false, val paired: Boolean = false,
+    val sims: List<SimInfo> = emptyList(), val busy: Boolean = false,
+    val message: String = "", val error: Boolean = false
+)
+
+interface Actions {
+    fun requestPhone()
+    fun openSettings()
+    fun pair(port: Int, code: String)
+    fun forget()
+    fun refresh()
+    fun apply(sim: SimInfo, country: String, port: Int)
+    fun restore(sim: SimInfo, port: Int)
+    fun about()
+}

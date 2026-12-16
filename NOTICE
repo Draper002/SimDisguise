@@ -1,0 +1,23 @@
+SimDisguise
+Independent Android application. Modified files are marked, and upstream license texts accompany this copy.
+
+Based on the carrier configuration work in
+  Ackites/Nrfr (Apache License 2.0)
+  https://github.com/Ackites/Nrfr/tree/c8044fe7d42beea496d66fae43b9683fcf942ce4
+  JHR-deve/Nrfr-Android17 v1.0.1-android17 (Apache License 2.0)
+  https://github.com/JHR-deve/Nrfr-Android17/tree/c87e24c2341bf1c334f5794ac59d2acde865dafe
+  Ritel-T/SamsungRegionOverride (MIT, see SamsungRegionOverride-MIT.txt)
+  https://github.com/Ritel-T/SamsungRegionOverride
+
+The local pairing and TLS transport adapts files from
+  RikkaApps/Shizuku v13.6.0 (Apache License 2.0)
+  https://github.com/RikkaApps/Shizuku/tree/2650830c5b099ae0dd34fedf614d4f592ca05d65
+  manager/src/main/java/moe/shizuku/manager/adb and manager/src/main/jni
+Shizuku is a separate project. Its name, launcher images, package identity and service permissions
+are not used for this application's identity. This build does not provide its general-purpose server.
+
+SimDisguise changes include a new UI, a dedicated package, a loopback-only connection for a
+single confirmed SIM request, a new key lifecycle, country readback, and local restoration.
+No upstream author endorses this derivative. Distributed without warranty.
+BoringSSL (io.github.vvb2060.ndk:boringssl:20250114) license and acknowledgments are in
+BoringSSL-LICENSE.txt. AndroidX, Kotlin and coroutines are used under Apache License 2.0.
