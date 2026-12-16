@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-feature android:name="android.hardware.telephony" android:required="false"/>
     <instrumentation android:name="io.github.draper002.simdisguise.compat.CarrierConfigInstrumentation"
         android:targetPackage="${applicationId}" android:functionalTest="true"
@@ -10,13 +12,15 @@
         android:dataExtractionRules="@xml/extraction" android:usesCleartextTraffic="false"
         android:label="@string/app_name" android:icon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme" android:supportsRtl="true">
-        <activity android:name=".MainActivity" android:exported="true" android:process=":ui"
+        <activity android:name=".MainActivity" android:exported="true" android:process=":ui" android:launchMode="singleTop"
             android:resizeableActivity="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service android:name=".adb.PairingService" android:exported="false"
+            android:process=":ui" android:foregroundServiceType="shortService"/>
         <service android:name=".compat.InstrumentationHostService" android:exported="false"/>
     </application>
 </manifest>

@@ -20,7 +20,7 @@ import java.util.TimerTask
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 
-/** Only an explicit, foreground action opens a short-lived connection to this device. */
+/** Only an explicit UI or notification action opens a short-lived connection to this device. */
 object LocalAdb {
     private const val PAIRED = "pairing_complete"
     private val localhost = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))

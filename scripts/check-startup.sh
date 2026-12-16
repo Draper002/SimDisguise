@@ -44,3 +44,4 @@ adb shell pidof "$package:ui"
 adb shell dumpsys activity activities > "$RUNNER_TEMP/activity.txt"
 grep -Ei '(ResumedActivity|topResumedActivity|mFocusedApp).*io\.github\.draper002\.simdisguise(\.mobile)?/(io\.github\.draper002\.simdisguise)?\.MainActivity' "$RUNNER_TEMP/activity.txt"
 adb exec-out screencap -p > SimDisguise-Android17.png
+python3 scripts/check-notification.py "$package"

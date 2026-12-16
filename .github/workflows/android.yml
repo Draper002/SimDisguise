@@ -11,6 +11,7 @@ on:
       - 'licenses/**'
       - 'NOTICE'
       - 'scripts/check-startup.sh'
+      - 'scripts/check-notification.py'
   pull_request:
   workflow_dispatch:
 permissions:

@@ -100,7 +100,7 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
 
     fun pair(port: Int, code: String) = perform {
         LocalAdb.pair(app, port, code)
-        "配对成功。请返回无线调试主页查看连接端口"
+        "配对成功。请核对自动识别的连接端口，或手动填写"
     }
 
     fun forget() = perform {

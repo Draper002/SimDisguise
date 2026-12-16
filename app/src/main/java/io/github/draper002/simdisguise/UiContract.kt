@@ -9,11 +9,16 @@ data class SimInfo(
 data class ScreenState(
     val phonePermission: Boolean = false, val paired: Boolean = false,
     val sims: List<SimInfo> = emptyList(), val busy: Boolean = false,
-    val message: String = "", val error: Boolean = false
+    val message: String = "", val error: Boolean = false,
+    val pairingActive: Boolean = false, val pairingBusy: Boolean = false,
+    val notificationBlocked: Boolean = false, val detectedPort: Int? = null
 )
 
 interface Actions {
     fun requestPhone()
+    fun startNotificationPairing()
+    fun stopNotificationPairing()
+    fun openNotificationSettings()
     fun openSettings()
     fun pair(port: Int, code: String)
     fun forget()
