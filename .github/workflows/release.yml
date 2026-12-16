@@ -1,0 +1,66 @@
+name: Publish signed APK
+on:
+  push:
+    branches: [main]
+    paths: ['distribution/release.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: simdisguise-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Draper002/SimDisguise'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify signed APK and publish an immutable version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          meta=distribution/release.json
+          version=$(jq -er .version "$meta")
+          source=$(jq -er .source "$meta")
+          digest=$(jq -er .sha256 "$meta")
+          cert=$(jq -er .certificate "$meta")
+          app=$(jq -er .packageName "$meta")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$digest" =~ ^[0-9a-f]{64}$ && "$cert" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$app" = io.github.draper002.simdisguise || "$app" = io.github.draper002.simdisguise.mobile ]]
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern 'SimDisguise.apk'
+            echo "$digest  SimDisguise.apk" | sha256sum -c -
+            exit 0
+          fi
+          [[ "$(gh api "repos/$GH_REPO/commits/$source" --jq .sha)" = "$source" ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA" ]]
+          # The upload client only stages already signed bytes. No signing key is used in CI.
+          jq -er '.chunks | select(length > 0 and length <= 48) | .[]' "$meta" > "$RUNNER_TEMP/parts"
+          while read -r oid; do
+            [[ "$oid" =~ ^[a-f0-9]{40}$ ]]
+            gh api "repos/$GH_REPO/git/blobs/$oid" --jq .content | base64 -d >> "$RUNNER_TEMP/package.gz"
+          done < "$RUNNER_TEMP/parts"
+          gzip -dc "$RUNNER_TEMP/package.gz" > SimDisguise.apk
+          echo "$digest  SimDisguise.apk" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --print-certs SimDisguise.apk > "$RUNNER_TEMP/cert"
+          grep -Fqx "Signer #1 certificate SHA-256 digest: $cert" "$RUNNER_TEMP/cert"
+          "$tools/aapt" dump badging SimDisguise.apk > "$RUNNER_TEMP/package"
+          grep -F "package: name='$app'" "$RUNNER_TEMP/package" | grep -F "versionName='$version'"
+          jq -er '.notes' "$meta" > "$RUNNER_TEMP/notes"
+          printf '\n\nSHA-256 `%s`\n' "$digest" >> "$RUNNER_TEMP/notes"
+          gh release create "$tag" SimDisguise.apk SHA256SUMS --target "$source" --title "SimDisguise $version" --notes-file "$RUNNER_TEMP/notes" --latest
+          gh release download "$tag" --pattern 'SimDisguise.apk' --dir "$RUNNER_TEMP/verify"
+          cmp SimDisguise.apk "$RUNNER_TEMP/verify/SimDisguise.apk"

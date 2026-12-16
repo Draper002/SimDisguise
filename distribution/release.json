@@ -1,0 +1,15 @@
+{
+  "version": "0.1.1",
+  "source": "306a8badc6c30cfdb7a048d4a7976bf38d11ec9b",
+  "packageName": "io.github.draper002.simdisguise",
+  "certificate": "d0d1e714728b21f4a44a330b3f26137fa9ed5ea7996cdca6f43c7ee6b8cafb10",
+  "chunks": [
+    "6fc8628e36aea9ac61d71d272349fe6a79cd1be5",
+    "861ea6f85aa8e8935a6e419368dea6dacad7498d",
+    "09e5c45f3b89dfdb1c409466d3b4cecdf4c56dfa",
+    "387aa0c42495c170d51e4953e9dfcd1d7125a28e",
+    "69e4796c59ec713616d4cfa647925540c9c33c63"
+  ],
+  "sha256": "6017b5dbfa0d93d9145b96f9af87ec4ff1aae49466a232c8248c1d646ab7a964",
+  "notes": "Android 测试版。支持双卡查看、临时切换与还原 SIM 国家码。仅使用本机无线调试。\n\n本版本使用早期测试签名，适用于此前直接下载的 0.1.x 测试包。"
+}

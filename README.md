@@ -1,5 +1,9 @@
 # SimDisguise
 
+**[下载最新版 APK](https://github.com/Draper002/SimDisguise/releases/latest/download/SimDisguise.apk)**　·　[全部版本与更新说明](https://github.com/Draper002/SimDisguise/releases)
+
+请先登录有仓库访问权限的 GitHub 账号。手机端如未弹出下载提示，可用浏览器打开链接。
+
 **在一部安卓手机上，分别查看、临时切换和还原每张 SIM 卡的国家码。**
 
 有些应用会参考 SIM 国家码来判断地区。使用 SimDisguise，你可以在不换卡的情况下，对比切换国家码前后的显示结果，排查应用的地区识别问题。
