@@ -25,7 +25,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 /**
@@ -33,7 +37,7 @@ import kotlinx.coroutines.withContext
  * the paired key nor an earlier notification can start another session on its own.
  */
 internal class PairingService : Service() {
-    enum class Phase { IDLE, STARTING, LISTENING, PAIRING }
+    enum class Phase { IDLE, STARTING, LISTENING, RESOLVING, PAIRING }
 
     companion object {
         const val CHANNEL = "local_pairing"
@@ -79,14 +83,14 @@ internal class PairingService : Service() {
         }
 
         fun cancelWaiting(context: Context) {
-            if (phase == Phase.LISTENING) context.stopService(serviceIntent(context))
+            if (phase == Phase.LISTENING || phase == Phase.RESOLVING) context.stopService(serviceIntent(context))
         }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var expiry: Job? = null
     private var discovery: LocalPorts? = null
-    private var detected: Int? = null
+    private val detected = MutableStateFlow<Int?>(null)
     private var deadline = 0L
     private val session = UUID.randomUUID().toString()
     private var reply: PendingIntent? = null
@@ -98,9 +102,9 @@ internal class PairingService : Service() {
         when {
             intent?.action == BEGIN && phase == Phase.STARTING -> begin()
             phase == Phase.IDLE -> stopSelf()
-            intent == null || intent.identifier != session || phase != Phase.LISTENING -> Unit
-            intent.action == CANCEL -> finish()
-            intent.action == REPLY -> receive(intent)
+            intent == null || intent.identifier != session -> Unit
+            intent.action == CANCEL && phase in listOf(Phase.LISTENING, Phase.RESOLVING) -> finish()
+            intent.action == REPLY && phase == Phase.LISTENING -> receive(intent)
         }
         // Do not ask the system to redeliver input after process death.
         return START_NOT_STICKY
@@ -117,7 +121,7 @@ internal class PairingService : Service() {
             cancel = actionIntent(CANCEL, PendingIntent.FLAG_IMMUTABLE)
             startForeground(ACTIVE, waiting())
         } catch (_: RuntimeException) {
-            finish("无法打开配对通知", "请检查通知权限，或选择手动输入。")
+            finish("无法打开配对通知", "请检查通知权限，或选择应用内配对。")
             return
         }
         if (!allowed(this)) {
@@ -131,9 +135,9 @@ internal class PairingService : Service() {
             expired()
         }
         discovery = LocalPorts(this, pairing = true) { port ->
-            if (phase == Phase.LISTENING && detected != port) {
-                detected = port
-                replace(waiting(alert = port != null))
+            if (detected.value != port) {
+                detected.value = port
+                if (phase == Phase.LISTENING) replace(waiting(alert = port != null))
             }
         }.also { it.start() }
     }
@@ -153,17 +157,16 @@ internal class PairingService : Service() {
         .setOngoing(true)
 
     private fun waiting(problem: String? = null, alert: Boolean = false): Notification {
-        val port = detected
         val title = when {
             problem != null -> "请检查输入"
-            port != null -> "已找到本机配对端口 $port"
+            detected.value != null -> "可以输入配对码了"
             else -> "等待配对"
         }
-        val body = problem ?: if (port == null)
-            "保持配对弹窗打开。未识别时请回复「配对端口 空格 六位码」。"
-        else "请核对弹窗端口，点下方「输入配对码」发送六位数字。请勿关闭弹窗。"
+        val body = problem ?: if (detected.value == null)
+            "打开无线调试，点「使用配对码配对设备」。保持弹窗打开，在此回复六位码。"
+        else "保持配对弹窗打开，点「输入配对码」，发送六位数字。"
         val input = RemoteInput.Builder(INPUT)
-            .setLabel(if (port != null) "六位配对码" else "配对端口 空格 六位码")
+            .setLabel("六位配对码")
             .setAllowFreeFormInput(true).build()
         return base(title, body)
             .setOnlyAlertOnce(!alert)
@@ -184,27 +187,57 @@ internal class PairingService : Service() {
             replace(waiting("请解锁手机后重新输入。"))
             return
         }
-        val parsed = runCatching {
-            PairingReply.parse(RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT), detected)
-        }.getOrDefault(PairingReply.Invalid)
+        val code = runCatching {
+            PairingReply.code(RemoteInput.getResultsFromIntent(intent)?.getCharSequence(INPUT))
+        }.getOrNull()
         intent.clipData = null
-        when (parsed) {
-            PairingReply.Invalid -> replace(waiting("请输入六位数字。手动填端口时，请用一个空格隔开端口和六位码。"))
-            PairingReply.MissingPort -> replace(waiting("暂未识别端口，请回复「配对端口 空格 六位码」，使用弹窗里的端口。"))
-            is PairingReply.Ready -> submit(parsed)
+        if (code == null) {
+            replace(waiting("请只输入系统弹窗中的 6 位数字。"))
+            return
         }
+        submit(code)
     }
 
-    private fun submit(request: PairingReply.Ready) {
-        phase = Phase.PAIRING
-        expiry?.cancel()
-        discovery?.stop()
-        detected = null
-        if (!replace(base("正在配对", "请保持系统配对弹窗打开。").build())) return
+    private suspend fun awaitLocalService(): Int? {
+        detected.value?.let { return it }
+        // The user can reply before the system has finished announcing itself.
+        // Allow one discovery restart, with no network request until a unique match.
+        for (wait in listOf(4_000L, 8_000L)) {
+            val timeout = minOf(wait, deadline - SystemClock.elapsedRealtime())
+            if (timeout <= 0) return null
+            val port = withTimeoutOrNull(timeout) { detected.filterNotNull().first() }
+            if (port != null && detected.value == port) return port
+            if (wait == 4_000L) {
+                discovery?.stop()
+                detected.value = null
+                discovery?.start()
+            }
+        }
+        return null
+    }
+
+    private fun submit(code: String) {
+        phase = Phase.RESOLVING
+        val looking = base("正在查找本机", "请保持系统配对弹窗打开。")
+            .addAction(Notification.Action.Builder(null, "取消", cancel).build()).build()
+        if (!replace(looking)) return
         scope.launch {
+            val port = awaitLocalService()
+            if (SystemClock.elapsedRealtime() >= deadline) return@launch expired()
+            if (port == null) {
+                phase = Phase.LISTENING
+                replace(waiting("未找到本机配对请求。请确认已连接 Wi-Fi，重新打开配对弹窗并发送新六位码。", true))
+                return@launch
+            }
+            if (getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return@launch finish()
+            phase = Phase.PAIRING
+            expiry?.cancel()
+            discovery?.stop()
+            detected.value = null
+            if (!replace(base("正在配对", "请保持系统配对弹窗打开。").build())) return@launch
             val ok = withContext(Dispatchers.IO) {
                 try {
-                    LocalAdb.pair(applicationContext, request.port, request.code)
+                    LocalAdb.pair(applicationContext, port, code)
                     true
                 } catch (_: Exception) {
                     false
@@ -213,10 +246,10 @@ internal class PairingService : Service() {
                 }
             }
             if (ok) {
-                finish("配对成功", "点此返回应用，核对无线调试主页的连接端口。")
+                finish("配对成功", "点此返回应用，保持无线调试开启以便自动连接。")
             } else if (SystemClock.elapsedRealtime() < deadline) {
                 phase = Phase.LISTENING
-                if (replace(waiting("配对未成功。请重新打开系统配对弹窗，核对新端口和六位码后重试。"))) {
+                if (replace(waiting("配对未成功。请重新打开系统配对弹窗，发送新的六位码。", true))) {
                     discovery?.start()
                     expiry = scope.launch {
                         delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))

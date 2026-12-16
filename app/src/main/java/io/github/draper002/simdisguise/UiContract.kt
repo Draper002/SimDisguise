@@ -11,7 +11,8 @@ data class ScreenState(
     val sims: List<SimInfo> = emptyList(), val busy: Boolean = false,
     val message: String = "", val error: Boolean = false,
     val pairingActive: Boolean = false, val pairingBusy: Boolean = false,
-    val notificationBlocked: Boolean = false, val detectedPort: Int? = null
+    val notificationBlocked: Boolean = false, val detectedPort: Int? = null,
+    val pairingReady: Boolean = false
 )
 
 interface Actions {
@@ -20,7 +21,9 @@ interface Actions {
     fun stopNotificationPairing()
     fun openNotificationSettings()
     fun openSettings()
-    fun pair(port: Int, code: String)
+    fun watchPairing(enabled: Boolean)
+    fun retryDiscovery()
+    fun pair(code: String)
     fun forget()
     fun refresh()
     fun apply(sim: SimInfo, country: String, port: Int, carrierLabel: String?)

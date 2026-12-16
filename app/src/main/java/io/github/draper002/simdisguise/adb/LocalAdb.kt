@@ -69,7 +69,7 @@ object LocalAdb {
     }
 
     private fun validatePort(port: Int) {
-        require(port in 1024..65535) { "请检查系统无线调试页面显示的端口" }
+        require(port in 1024..65535) { "尚未找到本机，请重新开启无线调试后重试" }
     }
 
     private fun <T> withTls(socket: Socket, key: AdbKey, block: (SSLSocket) -> T): T {
@@ -99,13 +99,13 @@ object LocalAdb {
                 block(socket)
             }
         } catch (e: SocketTimeoutException) {
-            throw IllegalStateException("本机调试超时，请检查" + label + "端口及当前 SIM 状态", e)
+            throw IllegalStateException("本机" + label + "超时，请检查无线调试及 SIM 状态", e)
         } catch (e: ConnectException) {
-            throw IllegalStateException("无法连接本机，请确认无线调试已开启且" + label + "端口正确", e)
+            throw IllegalStateException("无法连接本机，请确认已打开无线调试并连接 Wi-Fi", e)
         } catch (e: SSLException) {
-            throw IllegalStateException("安全连接失败，请核对" + label + "端口，必要时重新配对", e)
+            throw IllegalStateException("安全连接失败，请检查无线调试，必要时重新配对", e)
         } catch (e: EOFException) {
-            throw IllegalStateException("系统关闭了调试连接，请核对" + label + "端口与配对状态", e)
+            throw IllegalStateException("系统已关闭连接，请检查无线调试与配对状态", e)
         } finally {
             timer.cancel()
         }
@@ -152,7 +152,7 @@ private object AdbClient {
         val local = header.int
         val length = header.int
         val sum = header.int
-        check(length in 0..MAX_CHUNK && header.int == command.inv()) { "无线调试响应无效，请检查连接端口" }
+        check(length in 0..MAX_CHUNK && header.int == command.inv()) { "无线调试响应无效，请重新查找本机" }
         val bytes = ByteArray(length)
         input.readFully(bytes)
         check(sum == checksum(bytes)) { "无线调试数据校验失败" }
@@ -161,7 +161,7 @@ private object AdbClient {
 
     fun requestTls(socket: Socket) {
         send(socket, CONNECT, VERSION, MAX_CHUNK, "host::")
-        check(read(socket).command == START_TLS) { "需要已配对的无线调试 TLS 端口" }
+        check(read(socket).command == START_TLS) { "无线调试未确认安全连接，请检查配对状态" }
         send(socket, START_TLS, VERSION, 0)
     }
 

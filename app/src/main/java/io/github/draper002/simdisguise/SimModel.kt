@@ -100,7 +100,7 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
 
     fun pair(port: Int, code: String) = perform {
         LocalAdb.pair(app, port, code)
-        "配对成功。请核对自动识别的连接端口，或手动填写"
+        "配对成功，正在自动查找本机无线调试。"
     }
 
     fun forget() = perform {
@@ -151,7 +151,7 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
             reason == "NO_RESULT" || reason == "MULTIPLE_RESULTS" -> "未获得有效回执，请刷新状态并检查系统兼容性"
             reason.any { it in '一'..'龥' } && reason.length <= 100 -> reason
             error is SecurityException -> "系统未授权，请检查电话权限和无线调试"
-            else -> "操作未完成，请核对当前端口、配对与 SIM 状态"
+            else -> "操作未完成，请检查无线调试、配对与 SIM 状态"
         }
     }
 }

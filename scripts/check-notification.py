@@ -28,7 +28,7 @@ def wait_for(check, description, seconds=20):
         time.sleep(0.6)
 
 
-def find(package, text=None, *, editor=False):
+def find(package, text=None, *, editor=False, resource=None):
     # Read accessibility bounds only. A secure app window cannot be screenshotted.
     shell("rm", "-f", XML)
     try:
@@ -43,6 +43,9 @@ def find(package, text=None, *, editor=False):
             continue
         if editor:
             if node["focused"] != "true" or "EditText" not in node["class"]:
+                continue
+        elif resource:
+            if not node.get("resource-id", "").endswith("/" + resource):
                 continue
         elif text not in (node["text"], node["content-desc"]):
             continue
@@ -68,12 +71,30 @@ def main(package):
         for permission in ("READ_PHONE_STATE", "POST_NOTIFICATIONS"):
             shell("pm", "grant", package, "android.permission." + permission)
         open_app()
+        alternative = wait_for(lambda: find(package, "在应用内配对"), "in-app option not visible")
+        shell("input", "tap", *alternative)
+        switch = wait_for(lambda: find(package, "改用通知栏"), "in-app form not visible")
+        form = ET.fromstring(shell("cat", XML))
+        inputs = [n for n in form.iter("node") if n.get("package") == package
+                  and n.get("class", "").endswith("EditText")]
+        if sum(n.get("password") == "true" for n in inputs) != 1 or "端口" in ET.tostring(form, encoding="unicode"):
+            raise SystemExit("Expected only a single masked code input")
+        print("Verified single code field in pairing form")
+        shell("input", "tap", *switch)
         start = wait_for(lambda: find(package, "在通知栏配对"), "start button not visible")
         shell("input", "tap", *start)
         wait_for(posted, "pairing notification not posted")
+        # Settings starts in another task and could otherwise dismiss the shade.
+        time.sleep(3)
         shell("cmd", "statusbar", "expand-notifications")
         time.sleep(1)
         reply = find(SYSTEM, "输入配对码")
+        if not reply and find(SYSTEM, "等待配对"):
+            expander = find(SYSTEM, resource="expand_button")
+            if expander:
+                shell("input", "tap", *expander)
+                time.sleep(1)
+                reply = find(SYSTEM, "输入配对码")
         if not reply:
             # A collapsed notification can omit action buttons from the UI tree.
             wait_for(lambda: "输入配对码" in shell("dumpsys", "notification", "--noredact"),
@@ -82,10 +103,15 @@ def main(package):
 
         if reply:
             shell("input", "tap", *reply)
-            if find(SYSTEM, editor=True):
+            time.sleep(1)
+            if find(SYSTEM, editor=True) or find(SYSTEM, resource="remote_input_text"):
                 # One digit is deliberately invalid. Never open wireless debugging.
                 shell("input", "text", "1")
-                shell("input", "keyevent", "KEYCODE_ENTER")
+                send = find(SYSTEM, resource="remote_input_send")
+                if send:
+                    shell("input", "tap", *send)
+                else:
+                    shell("input", "keyevent", "KEYCODE_ENTER")
                 wait_for(lambda: "请检查输入" in shell("dumpsys", "notification", "--noredact"),
                          "invalid inline reply did not trigger validation")
                 print("Invalid inline reply rejected")

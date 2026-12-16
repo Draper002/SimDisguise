@@ -34,7 +34,10 @@ class MainActivity : ComponentActivity(), Actions {
 
     private var blocked by mutableStateOf(false)
     private var activityResumed by mutableStateOf(false)
+    private var pairingPort by mutableStateOf<Int?>(null)
     private var detectedPort by mutableStateOf<Int?>(null)
+    private var watchInApp by mutableStateOf(false)
+    private var discoveryGeneration by mutableStateOf(0)
     private var pendingSettings = false
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) beginPairing() else blocked = true
@@ -47,7 +50,9 @@ class MainActivity : ComponentActivity(), Actions {
             val phase = PairingService.phase
             val state = model.state.copy(
                 pairingActive = phase != Phase.IDLE, pairingBusy = phase == Phase.PAIRING,
-                notificationBlocked = blocked, detectedPort = detectedPort
+                notificationBlocked = blocked,
+                detectedPort = detectedPort.takeIf { model.state.paired },
+                pairingReady = !model.state.paired && pairingPort != null
             )
             LaunchedEffect(phase) {
                 if (phase == Phase.LISTENING && pendingSettings) {
@@ -61,13 +66,19 @@ class MainActivity : ComponentActivity(), Actions {
                     if (LocalAdb.paired(applicationContext) != model.state.paired) model.refresh()
                 }
             }
-            if (activityResumed && state.phonePermission && state.paired && phase == Phase.IDLE) {
-                DisposableEffect(Unit) {
-                    val ports = LocalPorts(applicationContext, pairing = false) { detectedPort = it }
+            if (activityResumed && state.phonePermission && (state.paired || watchInApp) && phase == Phase.IDLE) {
+                // Never carry a resolved pairing service into a connection request.
+                val pairing = !state.paired
+                DisposableEffect(pairing, discoveryGeneration) {
+                    val ports = LocalPorts(applicationContext, pairing) { port ->
+                        if (activityResumed && model.state.paired != pairing) {
+                            if (pairing) pairingPort = port else detectedPort = port
+                        }
+                    }
                     ports.start()
                     onDispose {
                         ports.stop()
-                        detectedPort = null
+                        if (pairing) pairingPort = null else detectedPort = null
                     }
                 }
             }
@@ -92,6 +103,7 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun onPause() {
         activityResumed = false
+        pairingPort = null
         detectedPort = null
         super.onPause()
     }
@@ -114,7 +126,7 @@ class MainActivity : ComponentActivity(), Actions {
         pendingSettings = true
         if (!PairingService.request(this)) {
             pendingSettings = false
-            model.refresh("无法启动配对通知，请检查通知权限，或改用手动输入。", true)
+            model.refresh("无法启动配对通知，请检查通知权限，或改用应用内配对。", true)
         }
     }
 
@@ -152,7 +164,22 @@ class MainActivity : ComponentActivity(), Actions {
             startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
-    override fun pair(port: Int, code: String) = model.pair(port, code)
+    override fun watchPairing(enabled: Boolean) {
+        watchInApp = enabled
+        if (!enabled) pairingPort = null
+    }
+
+    override fun retryDiscovery() {
+        pairingPort = null
+        detectedPort = null
+        discoveryGeneration++
+    }
+
+    override fun pair(code: String) {
+        if (!watchInApp || model.state.paired || PairingService.phase != Phase.IDLE) return
+        val port = pairingPort ?: return model.refresh("正在查找本机，请保持系统配对弹窗打开。", true)
+        model.pair(port, code)
+    }
     override fun forget() = model.forget()
     override fun refresh() = model.refresh()
     override fun apply(sim: SimInfo, country: String, port: Int, carrierLabel: String?) =

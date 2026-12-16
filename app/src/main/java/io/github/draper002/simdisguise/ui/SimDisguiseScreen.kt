@@ -29,7 +29,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,8 +61,6 @@ private fun region(iso: String): String = if (iso in isoCodes) {
     Locale.Builder().setRegion(iso).build().getDisplayCountry(Locale.SIMPLIFIED_CHINESE)
 } else "未知"
 
-private fun portNumber(input: String) = input.toIntOrNull()?.takeIf { it in 1024..65535 }
-
 private sealed interface Confirmation {
     data class Change(
         val sim: SimInfo,
@@ -84,15 +81,11 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
             ?: state.sims.firstOrNull { it.ready && it.defaultData }
             ?: state.sims.firstOrNull { it.ready }
             ?: state.sims.firstOrNull()
-        // null follows live discovery. An empty draft is an explicit manual edit.
-        // Never save a discovered port across a service loss or activity restart.
-        var manualPort by rememberSaveable(state.paired) { mutableStateOf<String?>(null) }
-        val detected = state.detectedPort?.takeIf { it in 1024..65535 }
-        val connectionPort = manualPort ?: detected?.toString().orEmpty()
+        // Only a current, automatically discovered local service can be used.
+        val port = state.detectedPort?.takeIf { it in 1024..65535 }
         val pairing = state.pairingActive || state.pairingBusy
         val actionsDisabled = state.busy || pairing
         var prompt by remember { mutableStateOf<Confirmation?>(null) }
-        val port = portNumber(connectionPort)
         val snack = remember { SnackbarHostState() }
         LaunchedEffect(state.busy, state.message, state.error) {
             if (!state.busy && state.message.isNotBlank()) {
@@ -142,9 +135,7 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                     } else {
                         SimPanel(state, sim, actions) { selectedId = it.id }
                         if (state.paired) {
-                            ConnectionPanel(connectionPort, manualPort != null, detected, actionsDisabled, actions) {
-                                manualPort = it
-                            }
+                            ConnectionPanel(port != null, actionsDisabled, actions)
                         }
                         if (sim != null) {
                             // A draft belongs to the selected subscription and slot only.
@@ -207,7 +198,7 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                         else -> "保持当前名称"
                     }
                     "${change.sim.name}\n国家码　$countryLine\n运营商显示名称　$nameLine\n\n" +
-                        "将连接本机端口 ${change.port}。实际入网运营商不变，部分系统界面可能仍显示原名称。"
+                        "确认后将通过本机无线调试应用设置。实际入网运营商不变，部分系统界面可能仍显示原名称。"
                 }
             }
             AlertDialog(
@@ -331,31 +322,30 @@ private fun RegionStat(label: String, iso: String, modifier: Modifier) {
 @Composable
 private fun PairPanel(state: ScreenState, actions: Actions) {
     val active = state.pairingActive || state.pairingBusy
-    var manual by rememberSaveable(active) { mutableStateOf(false) }
+    var inApp by rememberSaveable(active) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Title(when {
                 state.pairingBusy -> "正在配对"
                 active -> "等待通知回复"
-                manual -> "手动配对"
+                inApp -> "应用内配对"
                 else -> "首次配对"
             }, Modifier.weight(1f))
             if (!active) {
                 TextButton(enabled = !state.busy, onClick = {
                     focus.clearFocus()
-                    manual = !manual
-                }) { Text(if (manual) "改用通知栏" else "手动输入") }
+                    inApp = !inApp
+                }) { Text(if (inApp) "改用通知栏" else "在应用内配对") }
             }
         }
         if (state.pairingBusy) {
             Hint("请保持无线调试的配对弹窗打开，等待配对结果。")
-        } else if (manual && !active) {
-            ManualPairing(state.busy, actions)
+        } else if (inApp && !active) {
+            InAppPairing(state, actions)
         } else {
-            Hint("1. 打开「无线调试」，点「使用配对码配对设备」。")
-            Hint("2. 保持弹窗打开，下拉通知栏，点本应用通知中的「输入配对码」，发送 6 位数字。")
-            Hint("若未识别到端口，先填弹窗中冒号后的端口，再填配对码，中间留一个空格。")
+            Hint("在开发者选项中打开「无线调试」，点「使用配对码配对设备」。")
+            Hint("保留弹窗，从屏幕左上方下拉通知栏，展开本应用通知，点「输入配对码」，发送 6 位数字。")
             when {
                 active -> {
                     Hint("通知最多等待 2 分钟。可回到系统设置继续配对。")
@@ -366,7 +356,7 @@ private fun PairPanel(state: ScreenState, actions: Actions) {
                         modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("取消配对") }
                 }
                 state.notificationBlocked -> {
-                    Hint("通知已关闭。开启应用通知及配对通知后，回到这里开始配对。也可以选择手动输入。")
+                    Hint("通知已关闭。开启应用通知及配对通知后，回到这里开始配对。也可选择「在应用内配对」。")
                     Button(onClick = actions::openNotificationSettings, enabled = !state.busy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("开启通知权限") }
                 }
@@ -386,94 +376,59 @@ private fun PairPanel(state: ScreenState, actions: Actions) {
 }
 
 @Composable
-private fun ManualPairing(busy: Boolean, actions: Actions) {
-    // Discard both inputs when the manual panel closes.
-    var port by remember { mutableStateOf("") }
+private fun InAppPairing(state: ScreenState, actions: Actions) {
+    DisposableEffect(Unit) {
+        actions.watchPairing(true)
+        onDispose { actions.watchPairing(false) }
+    }
+    // The one-time code never enters saved instance state.
     var code by remember { mutableStateOf("") }
-    val validPort = portNumber(port)
     val focus = LocalFocusManager.current
-    Hint("将设置与本应用分屏，在「无线调试」点「使用配对码配对设备」。保持弹窗打开，填写弹窗中冒号后的端口和 6 位配对码。")
-    OutlinedButton(enabled = !busy, onClick = actions::openSettings,
-        modifier = Modifier.fillMaxWidth()) { Text("打开开发者选项") }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        NumericInput("配对端口", port, !busy, Modifier.weight(1f), next = true) { port = it }
-        NumericInput("配对码", code, !busy, Modifier.weight(1f), secret = true) { code = it }
+    val canPair = !state.busy && state.pairingReady && code.length == 6
+    fun submit() {
+        if (!canPair || code.length != 6) return
+        val currentCode = code
+        code = ""
+        focus.clearFocus()
+        actions.pair(currentCode)
     }
-    if (port.isNotEmpty() && validPort == null) Hint("端口范围为 1024 至 65535。")
-    Button(onClick = {
-        if (validPort != null && code.length == 6) {
-            val currentCode = code
-            code = ""
-            port = ""
-            focus.clearFocus()
-            actions.pair(validPort, currentCode)
-        }
-    }, enabled = !busy && validPort != null && code.length == 6,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Text("配对此手机")
+    Hint("将设置与本应用分屏，在「无线调试」点「使用配对码配对设备」。保持弹窗打开，只填写 6 位配对码。")
+    if (!state.pairingReady) {
+        Hint("尚未找到本机配对请求。弹窗打开后可点「重新查找」。")
+        DiscoveryActions(state.busy, actions)
     }
-}
-
-@Composable
-private fun NumericInput(
-    label: String, value: String, enabled: Boolean, modifier: Modifier,
-    secret: Boolean = false, next: Boolean = false, update: (String) -> Unit
-) {
-    val focus = LocalFocusManager.current
-    val limit = if (secret) 6 else 5
     OutlinedTextField(
-        value = value, enabled = enabled, singleLine = true,
-        onValueChange = { if (it.length <= limit && it.all { c -> c in '0'..'9' }) update(it) },
-        shape = RoundedCornerShape(13.dp), label = { Text(label) }, modifier = modifier,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (secret) KeyboardType.NumberPassword else KeyboardType.Number,
-            imeAction = if (next) ImeAction.Next else ImeAction.Done
-        ),
-        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() })
+        value = code, enabled = !state.busy, singleLine = true,
+        onValueChange = { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) code = it },
+        shape = RoundedCornerShape(13.dp), label = { Text("6 位配对码") },
+        modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { submit() })
     )
+    Button(onClick = { submit() }, enabled = canPair,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("配对此手机") }
 }
 
 @Composable
-private fun ConnectionPanel(
-    port: String, manual: Boolean, detected: Int?, busy: Boolean,
-    actions: Actions, update: (String?) -> Unit
-) {
-    var showGuide by rememberSaveable { mutableStateOf(false) }
-    val focus = LocalFocusManager.current
+private fun DiscoveryActions(busy: Boolean, actions: Actions) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedButton(enabled = !busy, onClick = actions::openSettings,
+            modifier = Modifier.weight(1f)) { Text("开发者选项") }
+        Button(enabled = !busy, onClick = actions::retryDiscovery,
+            modifier = Modifier.weight(1f)) { Text("重新查找") }
+    }
+}
+
+@Composable
+private fun ConnectionPanel(found: Boolean, busy: Boolean, actions: Actions) {
     Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Title("本机连接", Modifier.weight(1f))
-            TextButton(onClick = { showGuide = !showGuide }) { Text(if (showGuide) "收起说明" else "查看说明") }
-        }
-        Hint("已保存配对密钥。仅在你确认修改或还原时连接本机。")
-        if (showGuide) {
-            Hint("连接端口取自无线调试首页「IP 地址和端口」中冒号后的数字。重新开启无线调试后可能变化，不能沿用弹窗中的配对端口。")
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val label = when {
-                manual -> "连接端口 · 手动"
-                detected != null -> "连接端口 · 自动"
-                else -> "连接端口"
-            }
-            NumericInput(label, port, !busy, Modifier.weight(1f)) { update(it) }
-            OutlinedButton(enabled = !busy, onClick = actions::openSettings) { Text("开发者选项") }
-        }
-        if (portNumber(port) == null) Hint(
-            if (port.isBlank()) "可手动填写无线调试首页的端口，与弹窗配对端口不同。"
-            else "请核对连接端口，范围为 1024 至 65535。"
-        )
-        if (manual || detected != null) {
-            TextButton(enabled = !busy, onClick = {
-                focus.clearFocus()
-                update(if (manual) null else "")
-            }) {
-                Text(when {
-                    !manual -> "改为手动输入"
-                    detected != null -> "使用自动识别的端口 $detected"
-                    else -> "恢复自动识别"
-                })
-            }
+        if (found) {
+            Title("已找到本机无线调试")
+            Hint("已保存配对密钥。确认修改或还原时才会连接本机。")
+        } else {
+            Title("已配对，尚未找到本机无线调试")
+            Hint("请连接可信 Wi-Fi，在开发者选项中开启「无线调试」，然后回到这里重新查找。")
+            DiscoveryActions(busy, actions)
         }
     }
 }
@@ -551,7 +506,7 @@ private fun CountryPanel(
         }
         when {
             !paired -> Hint("请先在页面上方完成配对。")
-            port == null -> Hint("请在上方确认本机连接端口。")
+            port == null -> Hint("请开启无线调试，在上方点「重新查找」。")
             valid && !changed -> Hint("所选设置没有变化，无需重复保存。")
             restore == null -> Hint("暂时没有可靠的还原记录。")
         }

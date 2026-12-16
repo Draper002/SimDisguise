@@ -55,7 +55,7 @@ internal object AdbPairingClient {
         output.write(payload)
         output.flush()
         check(input.readUnsignedByte() == VERSION && input.readUnsignedByte() == type) {
-            "配对协议不匹配，请确认填写的是配对端口"
+            "配对失败，请重新打开系统配对弹窗"
         }
         val length = input.readInt()
         check(length in 1..(PEER_SIZE * 2)) { "配对响应长度无效" }
