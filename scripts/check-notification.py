@@ -17,7 +17,7 @@ def shell(*args):
                                    encoding="utf-8", errors="replace").strip()
 
 
-def wait_for(check, description, seconds=20):
+def wait_for(check, description, seconds=32):
     deadline = time.monotonic() + seconds
     while True:
         result = check()
@@ -133,9 +133,16 @@ def main(package):
         return f"|{package}|5601|" in shell("cmd", "notification", "list")
 
     def open_app():
-        shell("am", "start", "-W", "-n", f"{package}/{APP}.MainActivity")
+        shell("input", "keyevent", "KEYCODE_WAKEUP")
+        shell("wm", "dismiss-keyguard")
+        started = shell("am", "start", "-W", "-n", f"{package}/{APP}.MainActivity")
+        if "Status: ok" not in started and "Activity not started" not in started:
+            raise SystemExit("Could not open the emulator activity")
+        time.sleep(1.5)
 
     try:
+        # This disposable emulator can go to sleep while the runner is under load.
+        shell("svc", "power", "stayon", "true")
         shell("am", "force-stop", package)
         for permission in ("READ_PHONE_STATE", "POST_NOTIFICATIONS"):
             shell("pm", "grant", package, "android.permission." + permission)
@@ -192,6 +199,21 @@ def main(package):
         wait_for(lambda: not posted(), "notification still active after cancel")
         print("Pairing cancellation removed the notification")
         check_local_choice(package, open_app)
+    except BaseException:
+        # No code, SIM identifiers or full system logs. Only synthetic AVD controls.
+        page = snapshot()
+        if page is not None:
+            print("Active packages", sorted({n.get("package", "") for n in page.iter("node")}))
+            print("Visible app controls", [n.get("text", "")[:22] for n in page.iter("node")
+                  if n.get("package") == package and n.get("text") and n.get("password") != "true"][:26])
+        else:
+            print("No usable accessibility hierarchy")
+        print("UI process alive", package + ":ui" in shell("ps", "-A", "-o", "NAME"))
+        crash = shell("logcat", "-b", "crash", "-d", "-t", "160").splitlines()
+        for line in [ln for ln in crash if "Exception" in ln or "Caused by" in ln or
+                     "Error:" in ln or "at " + APP in ln][:30]:
+            print(line[:240])
+        raise
     finally:
         shell("rm", "-f", XML)
         shell("am", "force-stop", package)
