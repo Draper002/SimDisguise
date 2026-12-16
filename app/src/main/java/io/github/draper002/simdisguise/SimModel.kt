@@ -12,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.draper002.simdisguise.adb.LocalAdb
+import io.github.draper002.simdisguise.adb.LocalConnection
+import io.github.draper002.simdisguise.adb.LocalPorts
 import io.github.draper002.simdisguise.compat.CarrierDisplay
 import io.github.draper002.simdisguise.compat.CountryOverrideCoordinator as Country
 import java.util.Locale
@@ -27,6 +29,17 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
     var denied = false
         private set
     private var generation = 0
+    private val selections = ChoiceStore(app)
+    internal val connection = LocalConnection(viewModelScope) { wifiOnly, onChange ->
+        val listener = LocalPorts(app, pairing = false, wifiOnly = wifiOnly, onPort = onChange)
+        listener.start()
+        listener::stop
+    }
+
+    override fun onCleared() {
+        connection.stop()
+        super.onCleared()
+    }
 
     private fun granted() = app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
             PackageManager.PERMISSION_GRANTED
@@ -50,7 +63,7 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
             val iso = telephony.simCountryIso.orEmpty().uppercase(Locale.ROOT)
             val operator = telephony.simOperator.orEmpty()
             val restore = Country.restoreTarget(app, id, operator)?.uppercase(Locale.ROOT)
-            SimInfo(
+            val info = SimInfo(
                 id, slot + 1, subscription.carrierName?.toString().orEmpty().ifBlank { "SIM " + (slot + 1) },
                 iso, telephony.networkCountryIso.orEmpty().uppercase(Locale.ROOT),
                 telephony.simState == TelephonyManager.SIM_STATE_READY &&
@@ -59,6 +72,7 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
                 runCatching { telephony.simOperatorName.orEmpty() }.getOrDefault(""),
                 runCatching { CarrierDisplay.configuredName(app, id) }.getOrNull(), operator
             )
+            info.copy(saved = selections.read(info))
         }.sortedBy { it.slot }
     }
 
@@ -76,7 +90,7 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun perform(operation: () -> String) {
+    private fun perform(operation: suspend () -> String) {
         if (state.busy) return
         ++generation
         state = state.copy(busy = true, message = "", error = false)
@@ -108,10 +122,45 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
         "已删除本机密钥。可在无线调试的已配对设备中移除对应记录"
     }
 
-    fun change(sim: SimInfo, target: String?, port: Int, carrierLabel: String? = null) = perform {
+    fun save(sim: SimInfo, choice: SavedChoice, applyNow: Boolean) = perform {
+        check(choice.valid) { "请重新选择地区和运营商" }
+        checkTarget(sim)
+        selections.save(sim, choice)
+        if (!applyNow || choice.matches(sim)) {
+            return@perform if (choice.matches(sim)) "已保存，当前系统配置与选择一致。"
+                else "已保存到 SIM ${sim.slot} 的本机设置。配对后可应用到系统。"
+        }
+        change(sim, choice.country, choice.carrierLabel)
+    }
+
+    fun restore(sim: SimInfo) = perform {
+        val message = change(sim, null, null)
+        selections.clear(sim)
+        message
+    }
+
+    private fun checkTarget(sim: SimInfo) {
         check(granted()) { "请先允许读取电话状态" }
-        check(sim.ready && listCards().firstOrNull { it.id == sim.id } == sim) {
+        check(sim.sameTarget(listCards().firstOrNull { it.id == sim.id })) {
             "SIM 信息发生变化，请刷新后重新确认"
+        }
+    }
+
+    private suspend fun change(sim: SimInfo, target: String?, carrierLabel: String?): String {
+        val restoring = target == null
+        val progress = if (restoring) "正在查找本机，准备还原…" else "选择已保存，正在查找本机…"
+        val port = withContext(Dispatchers.Main.immediate) {
+            state = state.copy(message = progress)
+            connection.awaitCurrent()
+        }
+        checkNotNull(port) {
+            if (restoring) "无线调试暂不可用，未还原。请重新开启无线调试后重试。"
+            else "选择已保存在本机，尚未应用。请重新开启无线调试，再点「应用到系统」。"
+        }
+        checkTarget(sim)
+        withContext(Dispatchers.Main.immediate) {
+            check(connection.stillCurrent(port)) { "本机连接已变化，请重新确认操作。" }
+            state = state.copy(message = if (restoring) "正在还原…" else "正在应用设置…")
         }
         val goal = target ?: checkNotNull(sim.restoreCountry) { "没有可靠的还原记录" }
         check(goal in Locale.getISOCountries()) { "请选择有效的两位国家码" }
@@ -135,7 +184,7 @@ class SimModel(private val app: Application) : AndroidViewModel(app) {
             else -> ""
         }
         val verb = if (target == null) "已还原" else "已读回"
-        "SIM ${sim.slot} $verb $goal$detail" + if (result == "PENDING")
+        return "SIM ${sim.slot} $verb $goal$detail" + if (result == "PENDING")
             "，未收到重载确认，请稍后刷新" else "。可关闭无线调试"
     }
 

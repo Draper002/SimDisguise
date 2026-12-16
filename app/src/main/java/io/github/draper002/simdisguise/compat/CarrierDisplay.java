@@ -24,20 +24,39 @@ public final class CarrierDisplay {
 
     @SuppressWarnings("deprecation")
     private static CarrierDisplay read(CarrierConfigManager manager, int id) {
-        PersistableBundle values;
         try {
-            values = Build.VERSION.SDK_INT >= 34
-                    ? manager.getConfigForSubId(id, ENABLED, TEXT)
-                    : manager.getConfigForSubId(id);
+            if (Build.VERSION.SDK_INT >= 34) {
+                CarrierDisplay state = decode(manager.getConfigForSubId(id, ENABLED, TEXT), true);
+                if (state != null) return state;
+            }
+            // A filtered bundle can omit a null-valued name. Read both originals
+            // from the same full configuration, never combine two snapshots.
+            return decode(manager.getConfigForSubId(id), false);
         } catch (SecurityException denied) {
             throw new IllegalStateException("Display config unavailable", denied);
         }
-        // Never save the platform's fallback configuration as this SIM's original values.
-        if (values == null || !CarrierConfigManager.isConfigForIdentifiedCarrier(values)
-                || !values.containsKey(ENABLED) || !values.containsKey(TEXT)) {
+    }
+
+    @SuppressWarnings("deprecation")
+    private static CarrierDisplay decode(PersistableBundle values, boolean subset) {
+        if (values == null) throw new IllegalStateException("Display config unavailable");
+        // Inspect raw types to avoid interpreting malformed values as false or null.
+        return decodeFields(subset, CarrierConfigManager.isConfigForIdentifiedCarrier(values),
+                values.get(ENABLED), values.containsKey(TEXT), values.get(TEXT));
+    }
+
+    /** Null requests one full read, and only for an identified but incomplete subset. */
+    static CarrierDisplay decodeFields(boolean subset, boolean identified, Object enabled,
+                                       boolean hasName, Object text) {
+        if (!identified || (enabled != null && !(enabled instanceof Boolean))
+                || (text != null && !(text instanceof String))) {
             throw new IllegalStateException("Display config unavailable");
         }
-        return new CarrierDisplay(values.getBoolean(ENABLED), values.getString(TEXT));
+        if (enabled == null || !hasName) {
+            if (subset) return null;
+            throw new IllegalStateException("Display config unavailable");
+        }
+        return new CarrierDisplay((Boolean) enabled, (String) text);
     }
 
     /** The SPN exposed by TelephonyManager may differ on a given device. */

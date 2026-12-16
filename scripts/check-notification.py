@@ -1,4 +1,4 @@
-"""Exercise pairing controls on check-startup.sh's disposable emulator only."""
+"""Exercise notification pairing and offline choices on the disposable emulator."""
 import os
 import re
 import subprocess
@@ -24,18 +24,25 @@ def wait_for(check, description, seconds=20):
         if result:
             return result
         if time.monotonic() >= deadline:
-            raise SystemExit("Pairing check failed: " + description)
+            raise SystemExit("App check failed: " + description)
         time.sleep(0.6)
 
 
-def find(package, text=None, *, editor=False, resource=None):
+def snapshot():
     # Read accessibility bounds only. A secure app window cannot be screenshotted.
     shell("rm", "-f", XML)
     try:
         shell("uiautomator", "dump", XML)
-        root = ET.fromstring(shell("cat", XML))
+        return ET.fromstring(shell("cat", XML))
     except (ET.ParseError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         # The current window may disappear while transitioning into Settings.
+        return None
+
+
+def find(package, text=None, *, editor=False, resource=None, root=None, contains=False):
+    if root is None:
+        root = snapshot()
+    if root is None:
         return None
     for element in root.iter("node"):
         node = element.attrib
@@ -47,11 +54,73 @@ def find(package, text=None, *, editor=False, resource=None):
         elif resource:
             if not node.get("resource-id", "").endswith("/" + resource):
                 continue
+        elif contains:
+            if not any(text in node[key] for key in ("text", "content-desc")):
+                continue
         elif text not in (node["text"], node["content-desc"]):
             continue
         x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", node["bounds"]))
         if x1 < x2 and y1 < y2:
             return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+
+def check_local_choice(package, open_app):
+    # Never tap the external link. Scroll relative to the emulator's current size.
+    width, height = map(int, re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1])
+
+    def bottom():
+        unavailable = None
+        for _ in range(6):
+            page = wait_for(snapshot, "could not read the app screen")
+            values = " ".join(n.get("text", "") for n in page.iter("node") if n.get("package") == package)
+            if "还没有读到可用的 SIM 卡" in values:
+                unavailable = "no active subscription"
+            elif "该卡尚未就绪" in values or "SIM 卡尚未就绪" in values:
+                unavailable = "SIM not ready"
+            if find(package, "在 GitHub 查看该项目", root=page):
+                return page, unavailable
+            shell("input", "swipe", width // 2, height * 4 // 5, width // 2, height // 5, 440)
+        raise SystemExit("App check failed: GitHub footer not visible after scrolling")
+
+    wait_for(lambda: find(package, "在通知栏配对"), "pairing panel did not return to idle")
+    page, unavailable = bottom()
+    print("Verified GitHub project footer")
+    if unavailable:
+        print("Offline choice check skipped: " + unavailable)
+        return
+
+    # The fresh install defaults to US. Pick the preset even when the system ISO
+    # already says US. Only confirm when the dialog explicitly promises local save.
+    picker = (find(package, "保持当前名称", root=page, contains=True) or
+              find(package, "选择运营商", root=page, contains=True))
+    if not picker:
+        print("Offline choice check skipped: emulator has no accessible carrier selector")
+        return
+    shell("input", "tap", *picker)
+    option = wait_for(lambda: find(package, "T-Mobile"), "US carrier preset not visible")
+    shell("input", "tap", *option)
+    save = wait_for(lambda: find(package, "保存选择"), "local save disabled for the selected carrier")
+    shell("input", "tap", *save)
+
+    def local_confirm():
+        dialog = snapshot()
+        if dialog is not None and find(package, "只保存到本机", root=dialog, contains=True):
+            if find(package, "T-Mobile USA", root=dialog, contains=True):
+                return find(package, "保存选择", root=dialog)
+        return None
+
+    confirm = wait_for(local_confirm, "local-only carrier confirmation missing")
+    shell("input", "tap", *confirm)
+    wait_for(lambda: find(package, "已保存，待应用"), "offline save did not enter pending state")
+    shell("am", "force-stop", package)
+    open_app()
+    wait_for(lambda: find(package, "在通知栏配对"), "unpaired screen missing after restart")
+    page, _ = bottom()
+    persisted = any(n.get("package") == package and re.search(r"US\s*·\s*T-Mobile", n.get("text", ""))
+                    for n in page.iter("node"))
+    if not (find(package, "已保存，待应用", root=page) and persisted):
+        raise SystemExit("App check failed: offline choice did not survive restart")
+    print("Verified offline US / T-Mobile save, pending state and persistence after restart")
 
 
 def main(package):
@@ -122,6 +191,7 @@ def main(package):
         shell("input", "tap", *cancel)
         wait_for(lambda: not posted(), "notification still active after cancel")
         print("Pairing cancellation removed the notification")
+        check_local_choice(package, open_app)
     finally:
         shell("rm", "-f", XML)
         shell("am", "force-stop", package)

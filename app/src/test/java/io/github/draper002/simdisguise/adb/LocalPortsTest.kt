@@ -40,4 +40,33 @@ class LocalPortsTest {
         assertEquals(40123, PortFilter.unique(listOf(40123, null, 40123)))
         assertNull(PortFilter.unique(listOf(40123, null, 40124)))
     }
+
+    @Test fun bothAddressesNeedLocalProofEvenWithDualStack() {
+        val localV6 = InetAddress.getByName("2001:db8::1")
+        val unknownV6 = InetAddress.getByName("2001:db8::2")
+        val links = listOf(localV6)
+        fun check(vararg hosts: InetAddress) =
+            PortFilter.local(40210, hosts.toList(), links) { it == here }
+        assertEquals(40210, check(here, localV6))
+        assertEquals(40210, check(localV6))
+        assertNull(check(here, unknownV6))
+        assertNull(check(here, localV6, peer))
+        assertNull(check(localV6, unknownV6))
+    }
+
+    @Test fun linkPropertiesCannotMakeSpecialAddressesAcceptable() {
+        for (value in listOf("0.0.0.0", "127.0.0.1", "224.0.0.1", "::", "::1", "ff02::1")) {
+            val host = InetAddress.getByName(value)
+            assertNull(PortFilter.local(40210, listOf(host), listOf(host)) { false })
+        }
+    }
+
+    @Test fun sameNameOnTwoKnownNetworksIsNotTheSameService() {
+        val wifi = "instance" to 101L
+        assertTrue(PortFilter.sameInstance(wifi, wifi))
+        assertTrue(PortFilter.sameInstance(wifi, "instance" to null))
+        assertTrue(PortFilter.sameInstance("instance" to null, wifi))
+        assertFalse(PortFilter.sameInstance(wifi, "instance" to 102L))
+        assertFalse(PortFilter.sameInstance(wifi, "other" to null))
+    }
 }

@@ -35,6 +35,10 @@ import androidx.compose.ui.unit.sp
 import io.github.draper002.simdisguise.Actions
 import io.github.draper002.simdisguise.CarrierCatalog
 import io.github.draper002.simdisguise.R
+import io.github.draper002.simdisguise.ConnectionStatus
+import io.github.draper002.simdisguise.SavedChoice
+import io.github.draper002.simdisguise.SaveAction
+import io.github.draper002.simdisguise.sameTarget
 import io.github.draper002.simdisguise.ScreenState
 import io.github.draper002.simdisguise.SimInfo
 import java.util.Locale
@@ -64,10 +68,9 @@ private fun region(iso: String): String = if (iso in isoCodes) {
 private sealed interface Confirmation {
     data class Change(
         val sim: SimInfo,
-        val port: Int,
-        val country: String,
+        val choice: SavedChoice,
         val restore: Boolean,
-        val carrierLabel: String? = null
+        val action: SaveAction
     ) : Confirmation
     data object Forget : Confirmation
 }
@@ -81,8 +84,6 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
             ?: state.sims.firstOrNull { it.ready && it.defaultData }
             ?: state.sims.firstOrNull { it.ready }
             ?: state.sims.firstOrNull()
-        // Only a current, automatically discovered local service can be used.
-        val port = state.detectedPort?.takeIf { it in 1024..65535 }
         val pairing = state.pairingActive || state.pairingBusy
         val actionsDisabled = state.busy || pairing
         var prompt by remember { mutableStateOf<Confirmation?>(null) }
@@ -133,14 +134,12 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                             }
                         }
                     } else {
+                        if (state.paired) ConnectionPanel(state.connection, actionsDisabled, actions)
                         SimPanel(state, sim, actions) { selectedId = it.id }
-                        if (state.paired) {
-                            ConnectionPanel(port != null, actionsDisabled, actions)
-                        }
                         if (sim != null) {
                             // A draft belongs to the selected subscription and slot only.
-                            key(sim.id, sim.slot) {
-                                CountryPanel(sim, state.paired, port, actionsDisabled) {
+                            key(sim.id, sim.slot, sim.operatorNumeric) {
+                                CountryPanel(sim, state.paired, actionsDisabled) {
                                     focus.clearFocus()
                                     prompt = it
                                 }
@@ -162,43 +161,53 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                     if (state.paired) {
                         TextButton(onClick = { prompt = Confirmation.Forget }, enabled = !actionsDisabled,
                             modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                            Text("删除本机配对密钥")
+                            Text("删除本机配对密钥", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    TextButton(
+                        onClick = actions::openProject, enabled = !actionsDisabled,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)
+                    ) {
+                        Text("在 GitHub 查看该项目")
+                        Spacer(Modifier.width(6.dp))
+                        Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_open_project),
+                            contentDescription = null, modifier = Modifier.size(17.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
             }
         }
 
         // Never carry a confirmation or its consent across activity re-creation.
         val pending = prompt
-        if (pending != null && state.paired && !actionsDisabled) {
+        if (pending != null && !actionsDisabled) {
             val change = pending as? Confirmation.Change
-            val displayName = change?.let { draft ->
-                draft.carrierLabel?.let { CarrierCatalog.displayNameFor(draft.country, it) }
-            }
-            val stale = change != null && (!state.phonePermission || sim != change.sim ||
-                port != change.port || (change.carrierLabel != null && displayName == null))
+            val stale = change != null && (!state.phonePermission || !change.sim.sameTarget(sim) ||
+                !change.choice.valid || (change.action.applyNow && !state.paired))
             val title = when {
-                stale -> "SIM 或连接信息已变化"
+                stale -> "SIM 信息已变化"
                 change == null -> "删除配对密钥？"
                 change.restore -> "还原 SIM ${change.sim.slot} 的设置？"
+                change.action == SaveAction.APPLY -> "应用 SIM ${change.sim.slot} 的选择？"
                 else -> "保存 SIM ${change.sim.slot} 的设置？"
             }
             val description = when {
                 stale -> "请刷新卡片状态，重新核对后操作。"
-                change == null -> "删除后需要重新配对。已保存的设置和还原记录会保留。要撤销系统端授权，请在无线调试的已配对设备中取消对应配对。"
+                change == null -> "删除后需要重新配对。已保存的选择和还原记录会保留。要撤销系统端授权，请在无线调试的已配对设备中取消对应配对。"
                 else -> {
                     val from = change.sim.country.ifBlank { "未知" }
-                    val to = "${region(change.country)}（${change.country}）"
-                    val countryLine = if (from == change.country) "$to，保持不变" else "$from → $to"
-                    val nameLine = when {
-                        change.restore -> "如有本应用的名称修改记录，将一并还原"
-                        displayName != null -> displayName
-                        else -> "保持当前名称"
+                    val country = change.choice.country
+                    val to = "${region(country)}（$country）"
+                    val countryLine = if (from == country) "$to，保持不变" else "$from → $to"
+                    val nameLine = if (change.restore) "还原本应用修改前的名称配置"
+                                   else change.choice.displayName ?: "保持当前名称"
+                    val detail = when {
+                        change.restore -> "还原成功后会清除该卡在本应用保存的选择。"
+                        !change.action.applyNow -> "只保存到本机，不修改系统设置。"
+                        else -> "先保存选择，再尝试应用。若连接不可用，选择会保留，稍后可手动应用。实际入网运营商不变。"
                     }
-                    "${change.sim.name}\n国家码　$countryLine\n运营商显示名称　$nameLine\n\n" +
-                        "确认后将通过本机无线调试应用设置。实际入网运营商不变，部分系统界面可能仍显示原名称。"
+                    "${change.sim.name}\n国家码　$countryLine\n运营商显示名称　$nameLine\n\n$detail"
                 }
             }
             AlertDialog(
@@ -212,15 +221,15 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions) {
                         when {
                             stale -> actions.refresh()
                             change == null -> actions.forget()
-                            change.restore -> actions.restore(change.sim, change.port)
-                            else -> actions.apply(change.sim, change.country, change.port, change.carrierLabel)
+                            change.restore -> actions.restore(change.sim)
+                            else -> actions.save(change.sim, change.choice, change.action.applyNow)
                         }
                     }) {
                         Text(when {
                             stale -> "刷新"
                             change == null -> "确认删除"
                             change.restore -> "确认还原"
-                            else -> "确认修改"
+                            else -> change.action.caption
                         })
                     }
                 }
@@ -420,14 +429,31 @@ private fun DiscoveryActions(busy: Boolean, actions: Actions) {
 }
 
 @Composable
-private fun ConnectionPanel(found: Boolean, busy: Boolean, actions: Actions) {
+private fun ConnectionPanel(connection: ConnectionStatus, busy: Boolean, actions: Actions) {
+    val colors = MaterialTheme.colorScheme
+    val unavailable = connection == ConnectionStatus.UNAVAILABLE
     Panel {
-        if (found) {
-            Title("已找到本机无线调试")
-            Hint("已保存配对密钥。确认修改或还原时才会连接本机。")
-        } else {
-            Title("已配对，尚未找到本机无线调试")
-            Hint("请连接可信 Wi-Fi，在开发者选项中开启「无线调试」，然后回到这里重新查找。")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.background(colors.primaryContainer, RoundedCornerShape(24.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Canvas(Modifier.size(15.dp)) {
+                    val u = size.width / 16f
+                    drawLine(colors.primary, Offset(2*u, 8*u), Offset(6*u, 12*u), 2*u, StrokeCap.Round)
+                    drawLine(colors.primary, Offset(6*u, 12*u), Offset(14*u, 4*u), 2*u, StrokeCap.Round)
+                }
+                Spacer(Modifier.width(5.dp))
+                Text("已配对", color = colors.onPrimaryContainer,
+                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+            Text(when (connection) {
+                ConnectionStatus.AVAILABLE -> "已发现本机无线调试"
+                ConnectionStatus.UNAVAILABLE -> "无线调试暂不可用"
+                else -> "正在查找无线调试…"
+            }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+        }
+        if (unavailable) {
+            Hint("无需重新配对。可以先保存选择。连接可信 Wi-Fi 后，关闭再打开无线调试，按系统提示允许当前网络。")
             DiscoveryActions(busy, actions)
         }
     }
@@ -435,19 +461,20 @@ private fun ConnectionPanel(found: Boolean, busy: Boolean, actions: Actions) {
 
 @Composable
 private fun CountryPanel(
-    sim: SimInfo, paired: Boolean, port: Int?, busy: Boolean, confirm: (Confirmation.Change) -> Unit
+    sim: SimInfo, paired: Boolean, busy: Boolean, confirm: (Confirmation.Change) -> Unit
 ) {
-    var country by rememberSaveable(sim.id, sim.slot) { mutableStateOf("US") }
+    val saved = sim.saved
+    var country by rememberSaveable(sim.id, sim.slot, saved) { mutableStateOf(saved?.country ?: "US") }
     val focus = LocalFocusManager.current
     val valid = country in isoCodes
-    val ready = paired && !busy && sim.ready && port != null
     val labels = remember(country) { CarrierCatalog.namesFor(country) }
-    var selected by rememberSaveable(sim.id, sim.slot, country, sim.configuredName) {
-        mutableStateOf<String?>(null)
+    var selected by rememberSaveable(sim.id, sim.slot, country, saved) {
+        mutableStateOf(saved?.takeIf { it.country == country }?.carrierLabel)
     }
     val carrier = selected?.takeIf { it in labels }
-    val display = carrier?.let { CarrierCatalog.displayNameFor(country, it) }
-    val changed = sim.country != country || (display != null && display != sim.configuredName)
+    val choice = SavedChoice(country, carrier)
+    val display = choice.displayName
+    val action = choice.action(sim, paired)
     Panel {
         Title("目标国家或地区")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -485,30 +512,46 @@ private fun CountryPanel(
                 else -> Hint("可只改国家码，保留当前运营商显示名称。")
             }
         }
+        if (saved != null) {
+            val actual = saved.matches(sim)
+            val result = if (actual) "已保存 · 系统配置一致" else "已保存，待应用"
+            val label = saved.carrierLabel ?: "保持当前名称"
+            val colors = MaterialTheme.colorScheme
+            Column(Modifier.fillMaxWidth().background(
+                if (actual) colors.primaryContainer else colors.surfaceVariant, RoundedCornerShape(12.dp)
+            ).padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(result, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge,
+                    color = if (actual) colors.onPrimaryContainer else colors.onSurfaceVariant)
+                Text("SIM ${sim.slot}  ·  ${saved.country}  ·  $label",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (actual) colors.onPrimaryContainer else colors.onSurfaceVariant)
+            }
+            if (actual && saved.displayName != null && sim.spn != saved.displayName) {
+                Hint("系统名称配置已更新，手机当前读回的名称仍有差异。")
+            }
+        }
         val restore = sim.restoreCountry
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(enabled = ready && restore != null, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+            OutlinedButton(enabled = !busy && paired && sim.ready && restore != null,
+                modifier = Modifier.weight(1f).heightIn(min = 50.dp),
                 onClick = {
-                    if (ready && restore != null) {
-                        confirm(Confirmation.Change(sim, port, restore, true))
+                    if (paired && sim.ready && restore != null) {
+                        confirm(Confirmation.Change(sim, SavedChoice(restore, null), true, SaveAction.APPLY))
                     }
                 }) {
                 Text("还原设置")
             }
-            Button(enabled = ready && valid && changed, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+            Button(enabled = !busy && action.enabled, modifier = Modifier.weight(1f).heightIn(min = 50.dp),
                 onClick = {
-                    if (ready && valid && changed) {
-                        confirm(Confirmation.Change(sim, port, country, false, carrier))
-                    }
+                    if (action.enabled) confirm(Confirmation.Change(sim, choice, false, action))
                 }) {
-                Text("保存生效")
+                Text(action.caption)
             }
         }
         when {
-            !paired -> Hint("请先在页面上方完成配对。")
-            port == null -> Hint("请开启无线调试，在上方点「重新查找」。")
-            valid && !changed -> Hint("所选设置没有变化，无需重复保存。")
-            restore == null -> Hint("暂时没有可靠的还原记录。")
+            !paired -> Hint("可以先保存选择。完成配对后可应用到系统。")
+            !sim.ready -> Hint("SIM 卡尚未就绪，请刷新后重试。")
+            action == SaveAction.UNCHANGED -> Hint("当前配置已符合选择。")
         }
     }
 }

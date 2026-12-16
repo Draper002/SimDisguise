@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,7 +36,6 @@ class MainActivity : ComponentActivity(), Actions {
     private var blocked by mutableStateOf(false)
     private var activityResumed by mutableStateOf(false)
     private var pairingPort by mutableStateOf<Int?>(null)
-    private var detectedPort by mutableStateOf<Int?>(null)
     private var watchInApp by mutableStateOf(false)
     private var discoveryGeneration by mutableStateOf(0)
     private var pendingSettings = false
@@ -48,10 +48,11 @@ class MainActivity : ComponentActivity(), Actions {
         enableEdgeToEdge()
         setContent {
             val phase = PairingService.phase
+            val connection by model.connection.status.collectAsState()
             val state = model.state.copy(
                 pairingActive = phase != Phase.IDLE, pairingBusy = phase == Phase.PAIRING,
                 notificationBlocked = blocked,
-                detectedPort = detectedPort.takeIf { model.state.paired },
+                connection = connection,
                 pairingReady = !model.state.paired && pairingPort != null
             )
             LaunchedEffect(phase) {
@@ -66,19 +67,22 @@ class MainActivity : ComponentActivity(), Actions {
                     if (LocalAdb.paired(applicationContext) != model.state.paired) model.refresh()
                 }
             }
-            if (activityResumed && state.phonePermission && (state.paired || watchInApp) && phase == Phase.IDLE) {
-                // Never carry a resolved pairing service into a connection request.
-                val pairing = !state.paired
-                DisposableEffect(pairing, discoveryGeneration) {
-                    val ports = LocalPorts(applicationContext, pairing) { port ->
-                        if (activityResumed && model.state.paired != pairing) {
-                            if (pairing) pairingPort = port else detectedPort = port
-                        }
+            if (activityResumed && state.phonePermission && phase == Phase.IDLE) {
+                if (state.paired) {
+                    DisposableEffect(model) {
+                        model.connection.start()
+                        onDispose { model.connection.stop() }
                     }
-                    ports.start()
-                    onDispose {
-                        ports.stop()
-                        if (pairing) pairingPort = null else detectedPort = null
+                } else if (watchInApp) {
+                    DisposableEffect(discoveryGeneration) {
+                        val ports = LocalPorts(applicationContext, pairing = true) { port ->
+                            if (activityResumed && !model.state.paired) pairingPort = port
+                        }
+                        ports.start()
+                        onDispose {
+                            ports.stop()
+                            pairingPort = null
+                        }
                     }
                 }
             }
@@ -96,6 +100,7 @@ class MainActivity : ComponentActivity(), Actions {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        if (model.state.paired && model.state.phonePermission) model.connection.start()
         blocked = PairingService.channelBlocked(this) ||
             ((!needsPermission() || blocked) && !PairingService.allowed(this))
         model.refresh()
@@ -104,7 +109,7 @@ class MainActivity : ComponentActivity(), Actions {
     override fun onPause() {
         activityResumed = false
         pairingPort = null
-        detectedPort = null
+        model.connection.stop()
         super.onPause()
     }
 
@@ -171,8 +176,7 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun retryDiscovery() {
         pairingPort = null
-        detectedPort = null
-        discoveryGeneration++
+        if (model.state.paired) model.connection.retry() else discoveryGeneration++
     }
 
     override fun pair(code: String) {
@@ -182,9 +186,18 @@ class MainActivity : ComponentActivity(), Actions {
     }
     override fun forget() = model.forget()
     override fun refresh() = model.refresh()
-    override fun apply(sim: SimInfo, country: String, port: Int, carrierLabel: String?) =
-        model.change(sim, country, port, carrierLabel)
-    override fun restore(sim: SimInfo, port: Int) = model.change(sim, null, port)
+    override fun save(sim: SimInfo, choice: SavedChoice, applyNow: Boolean) =
+        model.save(sim, choice, applyNow)
+    override fun restore(sim: SimInfo) = model.restore(sim)
+
+    override fun openProject() {
+        val link = Intent(Intent.ACTION_VIEW, "https://github.com/Draper002/SimDisguise".toUri())
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        runCatching { startActivity(link) }.onFailure {
+            android.widget.Toast.makeText(this, "请安装浏览器或 GitHub 后重试。", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun about() {
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME)
