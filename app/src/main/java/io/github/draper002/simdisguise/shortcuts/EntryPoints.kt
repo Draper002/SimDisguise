@@ -45,10 +45,19 @@ class QuickTile : TileService() {
         if (isLocked) unlockAndRun { openReview() } else openReview()
     }
 
-    @Suppress("DEPRECATION")
     private fun openReview() {
-        if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(reviewIntent(this))
-        else startActivityAndCollapse(review(this))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startActivityAndCollapse(reviewIntent(this))
+        } else {
+            openLegacyReview()
+        }
+    }
+
+    // Only Android 12–13. The PendingIntent overload was added in API 34.
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun openLegacyReview() {
+        if (Build.VERSION.SDK_INT < 34) startActivityAndCollapse(review(this))
     }
 }
 

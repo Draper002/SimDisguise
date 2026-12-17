@@ -152,7 +152,9 @@ fun SimDisguiseScreen(state: ScreenState, actions: Actions, en: Boolean, quick: 
                             }
                             1 -> {
                                 if (!state.phonePermission) PermissionCard(actions, en, locked)
-                                ProfilesPage(state, sim, en, locked, actions, { selected = it.id }, { review = it })
+                                key(sim?.id, sim?.slot, sim?.operatorNumeric) {
+                                    ProfilesPage(state, sim, en, locked, actions, { selected = it.id }, { review = it })
+                                }
                             }
                             2 -> {
                                 if (!state.phonePermission) PermissionCard(actions, en, locked)
