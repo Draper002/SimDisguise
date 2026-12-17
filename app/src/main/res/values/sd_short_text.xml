@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sd_short_slot_one" translatable="false">SIM 1　—</string>
+    <string name="sd_short_slot_two" translatable="false">SIM 2　—</string>
+    <string name="sd_short_time" translatable="false">— · —</string>
+</resources>

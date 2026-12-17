@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <!-- Under manifest, to allow Android to restore an opted-in periodic JobScheduler check. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.telephony" android:required="false"/>
     <instrumentation android:name="io.github.draper002.simdisguise.compat.CarrierConfigInstrumentation"
         android:targetPackage="${applicationId}" android:functionalTest="true"
@@ -23,5 +25,22 @@
         <service android:name=".adb.PairingService" android:exported="false"
             android:process=":ui" android:foregroundServiceType="shortService"/>
         <service android:name=".compat.InstrumentationHostService" android:exported="false"/>
+        <!-- Under application. Keep these in the same process as the saved SIM choices. -->
+        <receiver android:name=".shortcuts.StatusWidget" android:exported="false"
+            android:process=":ui" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/sd_short_info" />
+        </receiver>
+        <service android:name=".shortcuts.QuickTile" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:process=":ui"
+            android:icon="@drawable/ic_pair_notification" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name=".shortcuts.CheckJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" android:process=":ui" />
     </application>
 </manifest>

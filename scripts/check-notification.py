@@ -1,4 +1,4 @@
-"""Exercise in-app and notification pairing and offline choices on the disposable emulator."""
+"""Exercise pairing, navigation, profiles and local choices on a disposable emulator."""
 import os
 import re
 import subprocess
@@ -87,6 +87,13 @@ def button(page, package, label, *, enabled):
             return center(node)
 
 
+def hide_keyboard():
+    # Only dismiss a visible keyboard. Sending Back unconditionally can exit the app.
+    if re.search(r"\b(?:mInputShown|mIsInputViewShown|isInputViewShown)=true\b",
+                 shell("dumpsys", "input_method")):
+        shell("input", "keyevent", "KEYCODE_BACK")
+
+
 def check_in_app(package, field):
     def offline():
         # Fail closed. Never enable wireless debugging or submit to a real pairing session.
@@ -103,10 +110,7 @@ def check_in_app(package, field):
     shell("input", "tap", *center(field))
     wait_for(lambda: find(package, editor=True), "code input did not receive focus")
     shell("input", "text", "00123")
-    # Only dismiss a visible keyboard. Sending Back unconditionally can exit the app.
-    if re.search(r"\b(?:mInputShown|mIsInputViewShown|isInputViewShown)=true\b",
-                 shell("dumpsys", "input_method")):
-        shell("input", "keyevent", "KEYCODE_BACK")
+    hide_keyboard()
     wait_for(lambda: control("配对此手机", False), "submit should be disabled with five digits")
     shell("input", "text", "4")
     submit = wait_for(lambda: control("配对此手机", True), "six digits did not enable offline submission")
@@ -129,65 +133,165 @@ def check_in_app(package, field):
 
 
 def check_local_choice(package, open_app):
-    # Never tap the external link. Scroll relative to the emulator's current size.
+    # Use accessibility labels and screen-relative scrolling. Never tap network,
+    # project, restore or system-write actions, even when there is no SIM.
     width, height = map(int, re.findall(r"(\d+)x(\d+)", shell("wm", "size"))[-1])
+    zh = ("首页", "配置", "检测", "设置")
+    en = ("Home", "Profiles", "Check", "Settings")
 
-    def bottom():
-        unavailable = None
-        for _ in range(6):
+    def labels(page):
+        return [n.get(key, "") for n in page.iter("node") if n.get("package") == package
+                for key in ("text", "content-desc") if n.get(key)]
+
+    def tabs(names=zh):
+        # Page headings repeat tab labels. Only accept the bottom navigation row.
+        page = snapshot()
+        if page is None:
+            return None
+        row = {}
+        for node in page.iter("node"):
+            if node.get("package") != package or node.get("enabled") != "true":
+                continue
+            label = node.get("text") or node.get("content-desc")
+            if label in names:
+                point = center(node)
+                if point and point[1] > height * 0.75 and point[1] > row.get(label, (0, 0))[1]:
+                    row[label] = point
+        if all(name in row for name in names) and (
+                max(y for x, y in row.values()) - min(y for x, y in row.values()) < height * 0.06):
+            return row
+
+    def tap(point):
+        shell("input", "tap", *point)
+
+    def go(name):
+        tap(wait_for(tabs, "missing Chinese navigation bar")[name])
+        # Let the previous tab release its input focus before inspecting new controls.
+        time.sleep(0.4)
+
+    def scan(check, description, *, upwards=False):
+        start, end = height * 7 // 10, height * 3 // 10
+        if upwards:
+            start, end = end, start
+        for _ in range(8):
             page = wait_for(snapshot, "could not read the app screen")
-            values = " ".join(n.get("text", "") for n in page.iter("node") if n.get("package") == package)
-            if "还没有读到可用的 SIM 卡" in values:
-                unavailable = "no active subscription"
-            elif "该卡尚未就绪" in values or "SIM 卡尚未就绪" in values:
-                unavailable = "SIM not ready"
-            if find(package, "在 GitHub 查看该项目", root=page):
-                return page, unavailable
-            shell("input", "swipe", width // 2, height * 4 // 5, width // 2, height // 5, 440)
-        raise SystemExit("App check failed: GitHub footer not visible after scrolling")
+            result = check(page)
+            if result:
+                return result
+            shell("input", "swipe", width // 2, start, width // 2, end, 420)
+        raise SystemExit("App check failed: " + description)
 
-    wait_for(lambda: find(package, "在通知栏配对"), "pairing panel did not return to idle")
-    page, unavailable = bottom()
-    if not find(package, "重启手机或系统重新加载 SIM 卡", contains=True, root=page) or not find(
-            package, "重开 APP 或点「刷新」不会还原设置", contains=True, root=page):
-        raise SystemExit("App check failed: phone vs app restart guidance missing")
+    def target(label, upwards=False):
+        return scan(lambda p: button(p, package, label, enabled=True),
+                    "missing action " + label, upwards=upwards)
+
+    def home():
+        seen = []
+
+        def footer(page):
+            seen.extend(labels(page))
+            return find(package, "在 GitHub 查看该项目", root=page)
+
+        wait_for(lambda: find(package, "在通知栏配对"), "unpaired screen missing on Home")
+        scan(footer, "GitHub footer not visible after scrolling")
+        values = "\n".join(seen)
+        if "重启手机或系统重新加载 SIM 卡" not in values or "重开 APP 或点「刷新」不会还原设置" not in values:
+            raise SystemExit("App check failed: phone vs app restart guidance missing")
+        return values
+
+    values = home()
     print("Verified GitHub project footer and phone vs app restart guidance")
+    go("检测")
+    scan(lambda p: find(package, "系统环境", root=p), "system environment section missing")
+    tap(target("查询 IP 归属地"))
+    wait_for(lambda: find(package, "允许本次联网查询？"), "missing network privacy prompt")
+    tap(wait_for(lambda: find(package, "取消"), "missing privacy prompt cancel"))
+    print("Verified IP lookup requires consent and can be cancelled")
+    go("设置")
+    tap(target("English", upwards=True))
+    wait_for(lambda: tabs(en), "English navigation did not appear")
+    tap(target("中文", upwards=True))
+    wait_for(tabs, "Chinese navigation did not return")
+    print("Verified local environment inspection and both navigation languages")
+    go("配置")
+
+    # Build a named profile even if the AVD has no usable subscription.
+    tap(target("新建方案"))
+
+    def name_field():
+        page = snapshot()
+        if page is None or "保存方案" not in labels(page):
+            return None
+        fields = [node for node in page.iter("node") if node.get("package") == package
+                  and node.get("class", "").endswith("EditText") and node.get("enabled") == "true"
+                  and node.get("password") != "true"]
+        if len(fields) == 1:
+            return center(fields[0])
+
+    tap(wait_for(name_field, "profile name dialog missing or ambiguous"))
+    wait_for(lambda: find(package, editor=True), "profile name field did not receive focus")
+    shell("input", "text", "Trial")
+    hide_keyboard()
+
+    def save_profile():
+        page = snapshot()
+        if page is not None and any(n.get("package") == package and n.get("class", "").endswith("EditText")
+                                    and "Trial" in n.get("text", "") for n in page.iter("node")):
+            return button(page, package, "保存方案", enabled=True)
+
+    tap(wait_for(save_profile, "named profile was not ready to save"))
+    wait_for(tabs, "profile editor did not close")
+    scan(lambda p: find(package, "Trial", root=p, contains=True), "saved profile missing from Profiles")
+    print("Verified reusable profile creation")
+
+    def pending(text):
+        # Some AVDs cannot read a carrier override. Unknown is distinct from mismatch.
+        return re.search(r"已保存，待(?:应用|核对)", text) and re.search(r"US\s*·\s*T-Mobile", text)
+
+    unavailable = any(s in values for s in ("还没有读到可用的 SIM 卡", "该卡尚未就绪", "SIM 卡尚未就绪"))
     if unavailable:
-        print("Offline choice check skipped: " + unavailable)
-        return
+        print("Offline carrier choice skipped: no ready SIM on this emulator")
+    else:
+        # A fresh installation defaults to US. Save locally even if its current
+        # SIM country already matches that preset. Never confirm a system write.
+        picker = scan(lambda p: (find(package, "保持当前名称", root=p) or
+                                 find(package, "选择运营商", root=p, contains=True)),
+                      "missing carrier selector", upwards=True)
+        tap(picker)
+        tap(wait_for(lambda: find(package, "T-Mobile"), "US carrier preset not visible"))
+        tap(target("保存选择"))
 
-    # The fresh install defaults to US. Pick the preset even when the system ISO
-    # already says US. Only confirm when the dialog explicitly promises local save.
-    picker = (find(package, "保持当前名称", root=page, contains=True) or
-              find(package, "选择运营商", root=page, contains=True))
-    if not picker:
-        print("Offline choice check skipped: emulator has no accessible carrier selector")
-        return
-    shell("input", "tap", *picker)
-    option = wait_for(lambda: find(package, "T-Mobile"), "US carrier preset not visible")
-    shell("input", "tap", *option)
-    save = wait_for(lambda: find(package, "保存选择"), "local save disabled for the selected carrier")
-    shell("input", "tap", *save)
+        def local_confirm():
+            dialog = snapshot()
+            if dialog is not None and find(package, "只保存到本机", root=dialog, contains=True):
+                if find(package, "T-Mobile USA", root=dialog, contains=True):
+                    return button(dialog, package, "保存选择", enabled=True)
+            return None
 
-    def local_confirm():
-        dialog = snapshot()
-        if dialog is not None and find(package, "只保存到本机", root=dialog, contains=True):
-            if find(package, "T-Mobile USA", root=dialog, contains=True):
-                return find(package, "保存选择", root=dialog)
-        return None
+        tap(wait_for(local_confirm, "local-only carrier confirmation missing"))
+        wait_for(tabs, "offline save did not finish")
+        scan(lambda p: pending("\n".join(labels(p))), "offline save not reflected in Profiles")
 
-    confirm = wait_for(local_confirm, "local-only carrier confirmation missing")
-    shell("input", "tap", *confirm)
-    wait_for(lambda: find(package, "已保存，待应用"), "offline save did not enter pending state")
     shell("am", "force-stop", package)
     open_app()
-    wait_for(lambda: find(package, "在通知栏配对"), "unpaired screen missing after restart")
-    page, _ = bottom()
-    persisted = any(n.get("package") == package and re.search(r"US\s*·\s*T-Mobile", n.get("text", ""))
-                    for n in page.iter("node"))
-    if not (find(package, "已保存，待应用", root=page) and persisted):
-        raise SystemExit("App check failed: offline choice did not survive restart")
-    print("Verified offline US / T-Mobile save, pending state and persistence after restart")
+    values = home()
+    if not unavailable:
+        if not pending(values):
+            raise SystemExit("App check failed: offline choice did not survive restart")
+        print("Verified offline US / T-Mobile save, status and persistence after restart")
+    go("配置")
+    scan(lambda p: find(package, "Trial", root=p, contains=True), "profile did not survive restart")
+    print("Verified named profile persistence after restart")
+    if not unavailable:
+        go("设置")
+        tap(scan(lambda page: find(package, "查看记录", root=page, contains=True), "history button missing"))
+        wait_for(lambda: find(package, "已保存到本机", contains=True) or
+                 find(package, "设置已一致", contains=True), "offline history missing")
+        tap(wait_for(lambda: find(package, "关闭"), "history close action missing"))
+        print("Verified local operation history after restart")
+    shell("am", "start", "-W", "-n", f"{package}/{APP}.MainActivity", "--ez", "quick_apply", "true")
+    wait_for(lambda: find(package, "在通知栏配对"), "shortcut did not open the home screen")
+    print("Verified read-only shortcut navigation")
 
 
 def main(package):

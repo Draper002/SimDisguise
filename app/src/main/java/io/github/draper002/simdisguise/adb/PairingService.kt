@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.draper002.simdisguise.MainActivity
 import io.github.draper002.simdisguise.R
+import io.github.draper002.simdisguise.english
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,8 +69,11 @@ internal class PairingService : Service() {
             if (phase != Phase.IDLE || LocalAdb.paired(context)) return false
             phase = Phase.STARTING
             return runCatching {
-                val channel = NotificationChannel(CHANNEL, "无线调试配对", NotificationManager.IMPORTANCE_HIGH)
-                channel.description = "仅在你发起配对后提示输入本机配对码和查看结果"
+                val en = english(context)
+                val channel = NotificationChannel(CHANNEL,
+                    if (en) "Wireless debugging pairing" else "无线调试配对", NotificationManager.IMPORTANCE_HIGH)
+                channel.description = if (en) "Enter your code and see the result when you start pairing."
+                    else "仅在你发起配对后提示输入本机配对码和查看结果"
                 channel.setShowBadge(false)
                 manager(context).createNotificationChannel(channel)
                 check(allowed(context))
@@ -96,6 +100,8 @@ internal class PairingService : Service() {
     private var reply: PendingIntent? = null
     private var cancel: PendingIntent? = null
 
+    private fun localized(zh: String, en: String) = if (english(this)) en else zh
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -121,7 +127,8 @@ internal class PairingService : Service() {
             cancel = actionIntent(CANCEL, PendingIntent.FLAG_IMMUTABLE)
             startForeground(ACTIVE, waiting())
         } catch (_: RuntimeException) {
-            finish("无法打开配对通知", "请检查通知权限，或选择应用内配对。")
+            finish(localized("无法打开配对通知", "Could not show pairing notification"),
+                localized("请检查通知权限，或选择应用内配对。", "Check notification permissions or use in-app pairing."))
             return
         }
         if (!allowed(this)) {
@@ -158,25 +165,27 @@ internal class PairingService : Service() {
 
     private fun waiting(problem: String? = null, alert: Boolean = false): Notification {
         val title = when {
-            problem != null -> "请检查输入"
-            detected.value != null -> "可以输入配对码了"
-            else -> "等待配对"
+            problem != null -> localized("请检查输入", "Check your code")
+            detected.value != null -> localized("可以输入配对码了", "Ready for your code")
+            else -> localized("等待配对", "Waiting for pairing")
         }
         val body = problem ?: if (detected.value == null)
-            "打开无线调试，点「使用配对码配对设备」。保持弹窗打开，在此回复六位码。"
-        else "保持配对弹窗打开，点「输入配对码」，发送六位数字。"
+            localized("打开无线调试，点「使用配对码配对设备」。保持弹窗打开，在此回复六位码。",
+                "Open Wireless debugging and tap Pair device with pairing code. Keep the dialog open and reply here with all six digits.")
+        else localized("保持配对弹窗打开，点「输入配对码」，发送六位数字。",
+            "Keep the dialog open, tap Enter code and send all six digits.")
         val input = RemoteInput.Builder(INPUT)
-            .setLabel("六位配对码")
+            .setLabel(localized("六位配对码", "6-digit pairing code"))
             .setAllowFreeFormInput(true).build()
         return base(title, body)
             .setOnlyAlertOnce(!alert)
             .setDeleteIntent(cancel)
-            .addAction(Notification.Action.Builder(null, "输入配对码", reply)
+            .addAction(Notification.Action.Builder(null, localized("输入配对码", "Enter code"), reply)
                 .setAuthenticationRequired(true)
                 .setAllowGeneratedReplies(false)
                 .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
                 .addRemoteInput(input).build())
-            .addAction(Notification.Action.Builder(null, "取消", cancel).build())
+            .addAction(Notification.Action.Builder(null, localized("取消", "Cancel"), cancel).build())
             .build()
     }
 
@@ -184,7 +193,7 @@ internal class PairingService : Service() {
         if (SystemClock.elapsedRealtime() >= deadline) return expired()
         if (!allowed(this) || LocalAdb.paired(this)) return finish()
         if (getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) {
-            replace(waiting("请解锁手机后重新输入。"))
+            replace(waiting(localized("请解锁手机后重新输入。", "Unlock your phone and enter the code again.")))
             return
         }
         val code = runCatching {
@@ -192,7 +201,7 @@ internal class PairingService : Service() {
         }.getOrNull()
         intent.clipData = null
         if (code == null) {
-            replace(waiting("请只输入系统弹窗中的 6 位数字。"))
+            replace(waiting(localized("请只输入系统弹窗中的 6 位数字。", "Enter only the six digits in the system dialog.")))
             return
         }
         submit(code)
@@ -218,15 +227,17 @@ internal class PairingService : Service() {
 
     private fun submit(code: String) {
         phase = Phase.RESOLVING
-        val looking = base("正在查找本机", "请保持系统配对弹窗打开。")
-            .addAction(Notification.Action.Builder(null, "取消", cancel).build()).build()
+        val looking = base(localized("正在查找本机", "Looking for this phone"),
+            localized("请保持系统配对弹窗打开。", "Keep the system pairing dialog open."))
+            .addAction(Notification.Action.Builder(null, localized("取消", "Cancel"), cancel).build()).build()
         if (!replace(looking)) return
         scope.launch {
             val port = awaitLocalService()
             if (SystemClock.elapsedRealtime() >= deadline) return@launch expired()
             if (port == null) {
                 phase = Phase.LISTENING
-                replace(waiting("未找到本机配对请求。请确认已连接 Wi-Fi，重新打开配对弹窗并发送新六位码。", true))
+                replace(waiting(localized("未找到本机配对请求。请确认已连接 Wi-Fi，重新打开配对弹窗并发送新六位码。",
+                    "No pairing request found. Check Wi-Fi, reopen the pairing dialog and send the new six-digit code."), true))
                 return@launch
             }
             if (getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return@launch finish()
@@ -234,7 +245,8 @@ internal class PairingService : Service() {
             expiry?.cancel()
             discovery?.stop()
             detected.value = null
-            if (!replace(base("正在配对", "请保持系统配对弹窗打开。").build())) return@launch
+            if (!replace(base(localized("正在配对", "Pairing"),
+                    localized("请保持系统配对弹窗打开。", "Keep the system pairing dialog open.")).build())) return@launch
             val ok = withContext(Dispatchers.IO) {
                 try {
                     LocalAdb.pair(applicationContext, port, code)
@@ -246,10 +258,12 @@ internal class PairingService : Service() {
                 }
             }
             if (ok) {
-                finish("配对成功", "点此返回应用，保持无线调试开启以便自动连接。")
+                finish(localized("配对成功", "Paired successfully"),
+                    localized("点此返回应用，保持无线调试开启以便自动连接。", "Tap to return to the app. Keep wireless debugging on to connect automatically."))
             } else if (SystemClock.elapsedRealtime() < deadline) {
                 phase = Phase.LISTENING
-                if (replace(waiting("配对未成功。请重新打开系统配对弹窗，发送新的六位码。", true))) {
+                if (replace(waiting(localized("配对未成功。请重新打开系统配对弹窗，发送新的六位码。",
+                        "Pairing failed. Reopen the system pairing dialog and send the new six-digit code."), true))) {
                     discovery?.start()
                     expiry = scope.launch {
                         delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))
@@ -269,7 +283,8 @@ internal class PairingService : Service() {
         return false
     }
 
-    private fun expired() = finish("配对等待已结束", "如需重新配对，请点此返回应用。")
+    private fun expired() = finish(localized("配对等待已结束", "Pairing timed out"),
+        localized("如需重新配对，请点此返回应用。", "Tap to return to the app and try again."))
 
     @SuppressLint("MissingPermission")
     private fun finish(title: String? = null, detail: String = "") {

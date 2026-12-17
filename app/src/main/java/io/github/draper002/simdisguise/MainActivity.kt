@@ -3,6 +3,7 @@ package io.github.draper002.simdisguise
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -27,12 +28,18 @@ import io.github.draper002.simdisguise.adb.PairingService
 import io.github.draper002.simdisguise.adb.PairingService.Phase
 import io.github.draper002.simdisguise.ui.SimDisguiseScreen
 
+private const val PREFERENCES = "display_v1"
+internal fun english(context: Context): Boolean =
+    context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean("en", false)
+
 class MainActivity : ComponentActivity(), Actions {
     private val model: SimModel by viewModels()
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted -> model.permissionResult(granted)
     }
 
+    private var quick by mutableStateOf(0)
+    private var useEnglish by mutableStateOf(false)
     private var blocked by mutableStateOf(false)
     private var activityResumed by mutableStateOf(false)
     private var watchInApp = false
@@ -43,6 +50,8 @@ class MainActivity : ComponentActivity(), Actions {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        useEnglish = english(this)
+        if (savedInstanceState == null) acceptShortcut(intent)
         enableEdgeToEdge()
         setContent {
             val phase = PairingService.phase
@@ -77,8 +86,22 @@ class MainActivity : ComponentActivity(), Actions {
                     onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
                 }
             }
-            SimDisguiseScreen(state, this@MainActivity)
+            SimDisguiseScreen(state, this@MainActivity, useEnglish, quick) { en ->
+                getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putBoolean("en", en).apply()
+                useEnglish = en
+                model.refresh()
+            }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        acceptShortcut(intent)
+    }
+
+    private fun acceptShortcut(source: Intent) {
+        // A shortcut can only select the home page. Never accept an action or SIM data.
+        if (source.getBooleanExtra("quick_apply", false)) quick++
     }
 
     // The system dialog can take focus while this activity is still visible in split screen.
@@ -102,6 +125,7 @@ class MainActivity : ComponentActivity(), Actions {
     }
 
     override fun onPause() {
+        model.pauseActions()
         activityResumed = false
         model.connection.stop()
         super.onPause()
@@ -125,7 +149,7 @@ class MainActivity : ComponentActivity(), Actions {
         pendingSettings = true
         if (!PairingService.request(this)) {
             pendingSettings = false
-            model.refresh("无法启动配对通知，请检查通知权限，或改用应用内配对。", true)
+            model.refresh(if (useEnglish) "Allow notifications or use in-app pairing." else "无法启动配对通知，请检查通知权限，或改用应用内配对。", true)
         }
     }
 
@@ -185,19 +209,25 @@ class MainActivity : ComponentActivity(), Actions {
         model.save(sim, choice, applyNow)
     override fun restore(sim: SimInfo) = model.restore(sim)
 
+    override fun addProfile(name: String, choice: SavedChoice) = model.addProfile(name, choice)
+    override fun deleteProfile(id: String) = model.deleteProfile(id)
+    override fun applyBatch(choices: Map<SimInfo, SavedChoice>) = model.applyBatch(choices)
+    override fun restoreBatch(cards: List<SimInfo>) = model.restoreBatch(cards)
+    override fun clearHistory() = model.clearHistory()
+
     override fun openProject() {
         val link = Intent(Intent.ACTION_VIEW, "https://github.com/Draper002/SimDisguise".toUri())
             .addCategory(Intent.CATEGORY_BROWSABLE)
         runCatching { startActivity(link) }.onFailure {
-            android.widget.Toast.makeText(this, "请安装浏览器或 GitHub 后重试。", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(this, if (useEnglish) "Install a browser or GitHub and retry." else "请安装浏览器或 GitHub 后重试。", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
     override fun about() {
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME)
-            .setMessage(R.string.about_description)
-            .setPositiveButton("关闭", null)
+            .setMessage(if (useEnglish) "Read SIM and network regions by slot. Temporarily change the SIM country code and carrier display name, then restore the originals. This does not change your network, IP address or GPS location." else getString(R.string.about_description))
+            .setPositiveButton(if (useEnglish) "Close" else "关闭", null)
             .show()
     }
 }
