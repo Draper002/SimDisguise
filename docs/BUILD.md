@@ -42,7 +42,7 @@
 python3 scripts/prepare-release.py /path/to/SimDisguise.apk /path/to/notes.md
 ```
 
-4. 检查并仅提交 `distribution/release.json` 到 main。发布流程会先校验签名和文件内容，在 Android 17 模拟器上安装并验证候选 APK。通过后才会创建版本标签和 Release、更新最新版并重新下载核验。普通源码提交与测试构建不会覆盖正式下载。若暂存对象在发布前已被清理，请重新执行准备步骤。
+4. 检查并仅提交 `distribution/release.json` 到 main。发布流程会先校验签名和文件内容，在 Android 17 模拟器上安装上一版并覆盖安装、验证候选 APK。通过后才会创建版本标签和 Release、更新最新版并重新下载核验。普通源码提交与测试构建不会覆盖正式下载。若暂存对象在发布前已被清理，请重新执行准备步骤。
 5. 首页固定使用 `releases/latest/download/SimDisguise.apk`，每次发布沿用同一附件名。已发布版本不覆盖，需修正时递增版本号。
 
 ## 许可文件

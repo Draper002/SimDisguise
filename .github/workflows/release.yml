@@ -37,7 +37,6 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$source" =~ ^[0-9a-f]{40}$ ]]
           [[ "$digest" =~ ^[0-9a-f]{64}$ && "$cert" =~ ^[0-9a-f]{64}$ ]]
           [[ "$app" = io.github.draper002.simdisguise || "$app" = io.github.draper002.simdisguise.mobile ]]
-          tag="v$version"
           [[ "$app" = io.github.draper002.simdisguise.mobile ]]
           [[ "$cert" = 9c3b5c013e729af1947054d02098d0619cddc10da604d628165ec3f02dc9f58e ]]
           # The upload client only stages already signed bytes. No signing key is used in CI.
@@ -54,8 +53,14 @@ jobs:
           grep -Fqx "Signer #1 certificate SHA-256 digest: $cert" "$RUNNER_TEMP/cert"
           "$tools/aapt" dump badging SimDisguise.apk > "$RUNNER_TEMP/package"
           grep -F "package: name='$app'" "$RUNNER_TEMP/package" | grep -F "versionName='$version'"
+          # Install the previous signed release first to exercise the actual Android upgrade path.
+          gh release download --pattern 'SimDisguise.apk' --dir "$RUNNER_TEMP/previous"
+          "$tools/apksigner" verify --print-certs "$RUNNER_TEMP/previous/SimDisguise.apk" > "$RUNNER_TEMP/oldcert"
+          grep -Fqx "Signer #1 certificate SHA-256 digest: $cert" "$RUNNER_TEMP/oldcert"
+          "$tools/aapt" dump badging "$RUNNER_TEMP/previous/SimDisguise.apk" > "$RUNNER_TEMP/oldpackage"
+          grep -F "package: name='$app'" "$RUNNER_TEMP/oldpackage"
       - name: Test the signed candidate on Android 17
-        run: bash scripts/check-startup.sh SimDisguise.apk "$(jq -er .packageName distribution/release.json)"
+        run: bash scripts/check-startup.sh SimDisguise.apk "$(jq -er .packageName distribution/release.json)" "$RUNNER_TEMP/previous/SimDisguise.apk"
       - name: Save the first app screen
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

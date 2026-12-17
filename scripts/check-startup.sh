@@ -36,7 +36,13 @@ test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 37
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
-adb install -t "$apk"
+if [[ -n "${3:-}" ]]; then
+  adb install -t "$3"
+  adb install -t -r "$apk"
+  echo 'Verified Android package upgrade using the previous release'
+else
+  adb install -t "$apk"
+fi
 adb shell am start -W -n "$package/io.github.draper002.simdisguise.MainActivity" | tee "$RUNNER_TEMP/startup.txt"
 grep -q 'Status: ok' "$RUNNER_TEMP/startup.txt"
 sleep 6
